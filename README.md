@@ -1,16 +1,32 @@
 # Branch Clustering & Annotation Tool
 
 ## Overview
-This application is designed to process 3D point clouds of trees or branches, segment individual branches using the DBSCAN clustering algorithm, and allow users to interactively annotate specific points on the branches in a 3D environment. 
+This application is a two-script toolkit designed to annotate 3D point clouds of trees for robotic pruning tasks. It processes `.ply` files by clustering individual branches using the DBSCAN algorithm and allows users to interactively annotate pruning points per branch using a first-person 3D gripper simulator.
 
-It is a modified, modernized version of the original annotation tool from the paper **"3BOT: A Dataset for Robotic Pruning of Trees" (Sensors, 2025)**. This new version directly reads `.ply` point cloud files, automatically clusters the branches, colors them differently for easy visualization, and outputs the picked coordinates to a structured JSON file.
+It is a modified, modernized version of the original annotation tool from the paper **"3BOT: A Dataset for Robotic Pruning of Trees" (Sensors, 2025)**. The workflow is folder-based: all PLY files in a dataset folder are clustered and annotated together, and all annotations are saved in a single shared `annotations.json` file.
+
+---
+
+## Two-Script Architecture
+
+### 1. `clusterPly.py` — Batch Clustering (run first)
+This standalone CLI script scans a folder, runs DBSCAN on every `.ply` file it finds, and saves the resulting cluster labels as a companion `.npz` file alongside each PLY. This pre-computation step means the main app never needs to wait for clustering.
+
+### 2. `branchClusteringApp.py` — Interactive Annotation App
+The main GUI application. Select a dataset folder, pick which PLY files to annotate, pilot a virtual gripper to confirm pruning poses, and save structured annotations to a shared JSON file. Supports viewing, editing, and deleting annotations per file.
+
+---
 
 ## Features
-- **Direct PLY Loading**: Load `.ply` point cloud files directly via the UI or command line.
-- **DBSCAN Clustering**: Automatically groups points into distinct branches based on spatial proximity.
-- **Color-Coded Branches**: Each detected branch is assigned a unique, visually distinct color. Noise points are colored dark grey.
-- **Interactive 3D Viewer**: Uses Open3D's visualizer to allow users to interactively rotate, zoom, pan, and pick points on the point cloud.
-- **JSON Output**: Selected points are saved alongside the original `.ply` file in a structured JSON format containing point indices, XYZ coordinates, and their associated cluster IDs.
+- **Batch DBSCAN Clustering**: Pre-cluster an entire folder of PLY files in one command.
+- **Folder-Based Workflow**: Browse a folder and see all PLY files with their annotation status (Ready, Annotated, or Missing Clusters).
+- **Color-Coded Branches**: Each DBSCAN cluster is assigned a unique color. Noise points are dark grey.
+- **First-Person Gripper Piloting**: The review stage acts like a flight simulator — the camera is physically attached to the gripper as you pilot it into position with full 6-DOF control.
+- **Cluster Validation**: Both picked points must belong to the same branch cluster or the annotation is rejected.
+- **Annotation Management**: Open a dialog per file to view, delete individual annotations, or clear all annotations for that file.
+- **Structured JSON Output**: All annotations across the folder are stored in a single `annotations.json` containing pruning point coordinates, cluster IDs, branch point lists, and the 4×4 gripper transformation matrix.
+
+---
 
 ## Requirements
 
@@ -20,77 +36,143 @@ The application requires Python 3.8+ and the following packages:
 - `scikit-learn`
 - `PyQt5`
 
+---
+
 ## Installation
 
-Using `uv` to create a virtual environment and install dependencies:
+Using `uv` (recommended):
 
 ```bash
-# Create a virtual environment with uv
+# Create a virtual environment and install dependencies
 uv venv
-
-# Activate the virtual environment
-# On Linux/macOS:
-source .venv/bin/activate
-# On Windows:
-# .venv\Scripts\activate
-
-# Install the required packages
 uv pip install numpy open3d scikit-learn PyQt5
 ```
 
+---
+
 ## Usage
 
-You can run the application by executing the script. If you provide a `.ply` file as a command-line argument, it will load it automatically. Otherwise, you can use the "Browse..." button in the UI.
+### Step 1: Cluster all PLY files in a folder
 
 ```bash
-python3 branchClusteringApp.py [path_to_file.ply]
+uv run clusterPly.py /path/to/dataset_folder
 ```
 
-### Workflow
+This creates a `<stem>_clusters.npz` file alongside each `.ply`. This step only needs to be run once per folder (or re-run after adding new PLY files).
 
-1. **Load a File**: Open a `.ply` point cloud file using the file dialog or by passing it as an argument.
-2. **Adjust Parameters (Optional)**: 
-   - **Epsilon (radius)**: The maximum distance between two samples for one to be considered as in the neighborhood of the other. Increase this if branches appear fragmented.
-   - **Min. samples**: The number of samples (or total weight) in a neighborhood for a point to be considered as a core point. Increase this to ignore small noisy regions.
-3. **Cluster Branches**: Click the **"Cluster Branches"** button to run the DBSCAN algorithm. The UI will show the number of detected branches.
-4. **Annotate**: Click **"Start Annotation"** to enter the iterative annotation loop.
-5. **Pick Points**: In the 3D viewer, hold **Shift + Left Click** to pick exactly two points:
-   - **1st Point**: The Pruning Point.
-   - **2nd Point**: A hint point anywhere on the target branch to identify the cluster.
-6. **Review Gripper**: Press **Q** after picking the points to generate a simulated 3D gripper at the pruning point. A new window will open allowing you to inspect the gripper.
-7. **Save & Next**: In the review window, press **C** to confirm the placement (saving the points to JSON) or **X** to discard and retry. The viewer will then reopen for the next branch. Press **Q** with 0 picks to finish the session.
+You can also cluster a single file:
+```bash
+uv run clusterPly.py /path/to/single_file.ply
+```
 
-### Controls in the 3D Viewer (Picking Step)
-- **Shift + Left Click**: Pick a point.
-- **Shift + Right Click**: Undo the last pick.
-- **Q / Escape**: Confirm picks and proceed to the gripper review step.
-- **Mouse Drag**: Rotate the point cloud.
-- **Scroll Wheel**: Zoom in and out.
-- **Ctrl + Mouse Drag**: Pan the view.
+### Step 2: Run the Annotation App
 
-### Controls in the Review Viewer (Gripper Step)
-- **W / S**: Pitch (Rotate around X-axis)
-- **A / D**: Yaw (Rotate around Y-axis)
-- **Q / E**: Roll (Rotate around Z-axis)
-- **C**: Confirm gripper placement and save to JSON.
-- **X**: Discard gripper placement and pick points again.
+```bash
+uv run branchClusteringApp.py [optional_folder_path]
+```
+
+If a folder path is provided as a command-line argument it is loaded immediately on startup.
+
+---
+
+## Annotation Workflow
+
+1. **Browse Folder**: Click "Browse Folder…" to select the dataset folder.
+2. **File List**: The list shows every `.ply` file with one of three statuses:
+   - `○ Ready` — clusters exist, no annotations yet.
+   - `✅ Annotated` — has one or more saved annotations.
+   - `⚠️ Missing clusters` — `.npz` file absent; run `clusterPly.py` first.
+3. **Annotate a File**: Select a ready/annotated file and click "Annotate Selected File".
+4. **Pick Points (Stage 1)**: In the 3D Viewer:
+   - **Shift + Left Click** to pick exactly **two points on the same branch**:
+     - **1st Point** — The exact pruning location.
+     - **2nd Point** — Any point on the same coloured branch (used to identify the cluster).
+   - Press **Q** or **Escape** to generate the virtual gripper.
+   - Press **Q** with **0 picks** to finish and close this file's session.
+5. **Pilot the Gripper (Stage 2)**: A first-person review window opens. The camera is locked onto the gripper. A cyan sphere marks the original pruning point.
+6. **Save or Discard**: Press **C** to confirm (saves pose to JSON) or **X** to discard and retry.
+
+---
+
+## Controls
+
+### Stage 1: 3D Picking Viewer
+| Action | Control |
+|--------|---------|
+| Pick a point | Shift + Left Click |
+| Undo last pick | Shift + Right Click |
+| Generate gripper / End session | Q or Escape |
+| Rotate view | Mouse drag |
+| Zoom | Scroll wheel |
+| Pan | Ctrl + drag |
+
+### Stage 2: Gripper Review Viewer (First-Person Flight Sim)
+| Action | Control |
+|--------|---------|
+| Pitch Up / Down | W / S |
+| Yaw Left / Right | A / D |
+| Roll CCW / CW | Q / E |
+| Strafe Up / Down | Up / Down Arrow |
+| Strafe Left / Right | Left / Right Arrow |
+| Thrust Forward / Backward | R / F |
+| Confirm & Save | C |
+| Discard & Retry | X |
+
+---
 
 ## Output Format
 
-The output is saved as a JSON file (`<original_filename>_annotations.json`) with the following structure:
+All annotations are saved in `<dataset_folder>/annotations.json`:
 
 ```json
 {
-  "ply_file": "tree_1_V_0075_merged_teaser.ply",
-  "n_clusters": 5,
+  "folder": "/path/to/dataset_folder",
   "dbscan_eps": 0.02,
   "dbscan_min_samples": 10,
-  "annotations": [
-    {
-      "point_index": 12345,
-      "coordinates_xyz": [0.12, 1.45, -0.89],
-      "cluster_id": 2
+  "files": {
+    "tree_1.ply": {
+      "n_clusters": 77,
+      "dbscan_eps": 0.02,
+      "dbscan_min_samples": 10,
+      "annotations": [
+        {
+          "annotation_id": 1,
+          "pruning_point": {
+            "point_index": 71560,
+            "coordinates_xyz": [-0.019, -0.27, -0.8]
+          },
+          "gripper_transform": [
+            [1.0, 0.0, 0.0, -0.019],
+            [0.0, 1.0, 0.0, -0.27],
+            [0.0, 0.0, 1.0, -0.8],
+            [0.0, 0.0, 0.0,  1.0]
+          ],
+          "branch_cluster_id": 21,
+          "branch_point_count": 11659,
+          "branch_points": [
+            {"point_index": 71561, "coordinates_xyz": [-0.019, -0.271, -0.8]}
+          ]
+        }
+      ]
     }
-  ]
+  }
 }
 ```
+
+### Field Descriptions
+
+| Field | Description |
+|-------|-------------|
+| `pruning_point.point_index` | Zero-based index of the pruning point in the original `.ply` point array |
+| `pruning_point.coordinates_xyz` | XYZ position of the pruning point in metres |
+| `gripper_transform` | 4×4 homogeneous transformation matrix encoding the final gripper pose: top-left 3×3 = rotation (right/up/fwd axes), top-right 3×1 = translation (gripper centre position) |
+| `branch_cluster_id` | DBSCAN cluster ID of the annotated branch |
+| `branch_point_count` | Number of points in the annotated branch cluster |
+| `branch_points` | List of every point index + coordinate in the branch cluster |
+
+---
+
+## Related Work
+
+Based on the dataset annotation workflow from:
+> *"3BOT: A Dataset for Robotic Pruning of Trees"* — Sensors, 2025

@@ -1,30 +1,30 @@
 """
-Branch Detection and Clustering Application
-============================================
-Reads a PLY point cloud file, uses DBSCAN clustering to detect and
-color-code individual branches, and allows interactive point picking
-for annotation via an iterative loop.
+Branch Detection and Annotation Tool
+=====================================
+Folder-based annotation workflow:
+  1. Select a folder containing PLY point cloud files.
+  2. The file list shows which files are ready, annotated, or missing clusters.
+  3. Select a file and click "Annotate" to open the 3-D picking viewer.
+  4. Annotations are stored in a single 'annotations.json' for the whole folder.
+  5. Select an already-annotated file and click "Manage Annotations" to view,
+     delete individual annotations, or clear all annotations for that file.
 
-Annotation workflow
--------------------
+Prerequisites
+-------------
+Run  clusterPly.py  on the folder first to pre-compute DBSCAN clusters:
+    uv run clusterPly.py /path/to/folder
+
+Annotation workflow (per file)
+-------------------------------
 Each round in the 3-D viewer:
-  1. Shift + Left Click on the PRUNING POINT  (1st pick)
-  2. Shift + Left Click on ANY POINT ON THE TARGET BRANCH  (2nd pick)
-  3. Press Q – a 3D gripper is generated.
-  4. A review window opens showing the gripper at the pruning point.
-     Press 'C' to Confirm or 'X' to Discard and retry.
+  1. Shift + Left Click on the PRUNING POINT   (1st pick)
+  2. Shift + Left Click on ANY POINT ON THE SAME BRANCH  (2nd pick)
+  3. Press Q — a 3D gripper is generated.
+  4. A review window opens (first-person flight-sim view).
+     Press C to confirm and save, or X to discard and retry.
+  Press Q with 0 picks to finish annotating the current file.
 
-To finish, press Q without picking any points (0 picks = done).
-
-Controls (in the 3-D viewer window):
-  Shift + Left Click   – pick a point (max 2 per round)
-  Shift + Right Click  – undo the last pick
-  Q / Escape           – confirm picks and close this round
-  Mouse drag           – rotate the view
-  Scroll wheel         – zoom in / out
-  Ctrl + drag          – pan
-
-Based on the dataset annotation workflow from:
+Based on:
   "3BOT: A Dataset for Robotic Pruning of Trees" (Sensors, 2025)
 """
 
@@ -32,13 +32,12 @@ import sys
 import os
 import json
 import copy
-from typing import Optional, Dict, Set
+from typing import Optional, Dict, Set, Tuple, List
 
-# Force X11 (xcb) backend so Open3D's OpenGL context works correctly
-# on GNOME Wayland sessions.  Must be set before Qt or Open3D are imported.
+# Force X11 (xcb) backend on GNOME Wayland
 os.environ["QT_QPA_PLATFORM"] = "xcb"
 os.environ["XDG_SESSION_TYPE"] = "x11"
-os.environ["GDK_BACKEND"] = "x11"
+os.environ["GDK_BACKEND"]      = "x11"
 if "WAYLAND_DISPLAY" in os.environ:
     del os.environ["WAYLAND_DISPLAY"]
 
@@ -46,735 +45,901 @@ import numpy as np
 import open3d as o3d
 from sklearn.cluster import DBSCAN
 
-from PyQt5.QtGui import QFont, QCloseEvent
+from PyQt5.QtCore    import Qt
+from PyQt5.QtGui     import QFont, QCloseEvent, QColor
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
-    QDoubleSpinBox, QSpinBox, QGroupBox, QFormLayout,
-    QMessageBox, QProgressBar
+    QGroupBox, QMessageBox, QProgressBar,
+    QListWidget, QListWidgetItem, QDialog,
+    QDialogButtonBox, QAbstractItemView, QSplitter,
+    QFrame
 )
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+DBSCAN_EPS         = 0.02
+DBSCAN_MIN_SAMPLES = 10
+ANNOTATIONS_FILE   = "annotations.json"
+
+STATUS_READY       = "ready"        # clusters exist, no annotations yet
+STATUS_ANNOTATED   = "annotated"    # has at least 1 annotation
+STATUS_NO_CLUSTERS = "no_clusters"  # .npz file missing
+
+STATUS_ICONS = {
+    STATUS_READY:       "○",
+    STATUS_ANNOTATED:   "✅",
+    STATUS_NO_CLUSTERS: "⚠️",
+}
+STATUS_TIPS = {
+    STATUS_READY:       "Ready to annotate",
+    STATUS_ANNOTATED:   "Has annotations — click Manage to review/delete",
+    STATUS_NO_CLUSTERS: "Missing cluster data — run clusterPly.py first",
+}
 
 
 # ---------------------------------------------------------------------------
-# Helpers
+# Colour helpers
 # ---------------------------------------------------------------------------
 
 def generate_distinct_colors(n: int) -> np.ndarray:
-    """Return (n, 3) array of visually distinct RGB colors in [0, 1]."""
+    """Return (n, 3) array of visually distinct RGB colours in [0, 1]."""
     colors = []
     for i in range(n):
-        hue = i / max(n, 1)
-        # Convert HSV → RGB (S=0.75, V=0.95 for vivid but not garish colours)
-        h = hue * 6.0
+        hue    = i / max(n, 1)
+        h      = hue * 6.0
         sector = int(h)
-        f = h - sector
+        f      = h - sector
         p = 0.95 * (1.0 - 0.75)
         q = 0.95 * (1.0 - 0.75 * f)
         t = 0.95 * (1.0 - 0.75 * (1.0 - f))
         v = 0.95
-        lut = [
-            (v, t, p),
-            (q, v, p),
-            (p, v, t),
-            (p, q, v),
-            (t, p, v),
-            (v, p, q),
-        ]
+        lut = [(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)]
         colors.append(lut[sector % 6])
     return np.array(colors, dtype=np.float64)
 
 
-def cluster_point_cloud(pcd: o3d.geometry.PointCloud,
-                        eps: float = 0.02,
-                        min_samples: int = 10):
-    """
-    Run DBSCAN on *pcd* and return a NEW PointCloud where each cluster
-    is assigned a distinct colour.  Noise points (label = -1) are coloured
-    dark grey.
+# ---------------------------------------------------------------------------
+# Clustering helpers
+# ---------------------------------------------------------------------------
 
-    Returns
-    -------
-    coloured_pcd : Copy of *pcd* with cluster colours applied.
-    labels       : Integer cluster label per point (-1 = noise).
-    n_clusters   : Number of detected clusters (excluding noise).
-    label_to_color : Mapping from label int to RGB ndarray.
-    """
+def apply_labels_to_pcd(
+    pcd: o3d.geometry.PointCloud,
+    labels: np.ndarray,
+    label_to_color: Dict[int, np.ndarray],
+) -> o3d.geometry.PointCloud:
+    """Return a coloured copy of *pcd* using *label_to_color*."""
     points = np.asarray(pcd.points)
-    print(f"[Clustering] Running DBSCAN on {len(points):,} points "
-          f"(eps={eps}, min_samples={min_samples}) …")
-
-    db = DBSCAN(eps=eps, min_samples=min_samples, n_jobs=-1).fit(points)
-    labels = db.labels_
-
-    unique_labels = set(labels)
-    n_clusters = len(unique_labels - {-1})
-    print(f"[Clustering] Found {n_clusters} clusters "
-          f"({np.sum(labels == -1):,} noise points)")
-
-    palette = generate_distinct_colors(n_clusters)
-
     point_colors = np.zeros((len(points), 3), dtype=np.float64)
-    cluster_idx = 0
-    label_to_color: Dict[int, np.ndarray] = {}
-    for lbl in sorted(unique_labels):
-        if lbl == -1:
-            label_to_color[lbl] = np.array([0.25, 0.25, 0.25])  # grey noise
-        else:
-            label_to_color[lbl] = palette[cluster_idx]
-            cluster_idx += 1
-
     for lbl, color in label_to_color.items():
         mask = labels == lbl
         point_colors[mask] = color
+    coloured = copy.deepcopy(pcd)
+    coloured.colors = o3d.utility.Vector3dVector(point_colors)
+    return coloured
 
-    coloured_pcd = copy.deepcopy(pcd)
-    coloured_pcd.colors = o3d.utility.Vector3dVector(point_colors)
-    return coloured_pcd, labels, n_clusters, label_to_color
 
-
-def create_gripper_mesh(position: np.ndarray, direction: np.ndarray) -> o3d.geometry.TriangleMesh:
+def load_clusters(ply_path: str) -> Optional[Tuple[np.ndarray, int, Dict[int, np.ndarray]]]:
     """
-    Create a 3D gripper composed of 3 cuboids (1 base, 2 fingers).
-    Orient it so it points along `direction`, with the tool center point at `position`.
+    Load pre-computed DBSCAN labels from the companion .npz file.
+    Returns (labels, n_clusters, label_to_color) or None if .npz is missing.
     """
-    # Normalize direction
+    npz_path = os.path.splitext(ply_path)[0] + "_clusters.npz"
+    if not os.path.isfile(npz_path):
+        return None
+    data       = np.load(npz_path)
+    labels     = data["labels"].astype(np.int64)
+    n_clusters = int(data["n_clusters"])
+    unique     = sorted(set(labels.tolist()))
+    palette    = generate_distinct_colors(n_clusters)
+    lbl_to_col: Dict[int, np.ndarray] = {}
+    ci = 0
+    for lbl in unique:
+        if lbl == -1:
+            lbl_to_col[lbl] = np.array([0.25, 0.25, 0.25])
+        else:
+            lbl_to_col[lbl] = palette[ci]; ci += 1
+    return labels, n_clusters, lbl_to_col
+
+
+# ---------------------------------------------------------------------------
+# Gripper creation
+# ---------------------------------------------------------------------------
+
+def create_gripper_mesh(
+    position: np.ndarray, direction: np.ndarray
+) -> o3d.geometry.TriangleMesh:
     dir_norm = np.linalg.norm(direction)
-    if dir_norm < 1e-6:
-        # Default direction if points are too close
-        z_axis = np.array([0.0, 0.0, 1.0])
-    else:
-        z_axis = direction / dir_norm
+    z_axis   = direction / dir_norm if dir_norm > 1e-6 else np.array([0.0, 0.0, 1.0])
+    x_axis   = np.array([1.0, 0.0, 0.0]) if abs(z_axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    x_axis  -= np.dot(x_axis, z_axis) * z_axis
+    x_axis  /= np.linalg.norm(x_axis)
+    y_axis   = np.cross(z_axis, x_axis)
+    R        = np.column_stack((x_axis, y_axis, z_axis))
 
-    # Create a local coordinate frame
-    # We need arbitrary X and Y orthogonal to Z
-    if abs(z_axis[0]) < 0.9:
-        x_axis = np.array([1.0, 0.0, 0.0])
-    else:
-        x_axis = np.array([0.0, 1.0, 0.0])
-    
-    x_axis = x_axis - np.dot(x_axis, z_axis) * z_axis
-    x_axis /= np.linalg.norm(x_axis)
-    y_axis = np.cross(z_axis, x_axis)
+    base    = o3d.geometry.TriangleMesh.create_box(width=0.08, height=0.02, depth=0.02)
+    base.translate([-0.04, -0.01, -0.02]); base.paint_uniform_color([0.8, 0.2, 0.2])
+    f1      = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
+    f1.translate([-0.04, -0.01, 0.0]);   f1.paint_uniform_color([0.2, 0.2, 0.8])
+    f2      = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
+    f2.translate([0.03,  -0.01, 0.0]);   f2.paint_uniform_color([0.2, 0.2, 0.8])
 
-    rotation_matrix = np.column_stack((x_axis, y_axis, z_axis))
-
-    # Dimensions (placeholder)
-    # Gripper base: width(x) = 0.08, height(y)=0.02, depth(z)=0.02
-    # Fingers: width(x) = 0.01, height(y)=0.02, depth(z)=0.06
-    # Gap between fingers: 0.06
-    
-    base = o3d.geometry.TriangleMesh.create_box(width=0.08, height=0.02, depth=0.02)
-    base.translate([-0.04, -0.01, -0.02])
-    base.paint_uniform_color([0.8, 0.2, 0.2]) # Red base
-
-    finger1 = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
-    finger1.translate([-0.04, -0.01, 0.0])
-    finger1.paint_uniform_color([0.2, 0.2, 0.8]) # Blue fingers
-
-    finger2 = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
-    finger2.translate([0.03, -0.01, 0.0])
-    finger2.paint_uniform_color([0.2, 0.2, 0.8])
-
-    gripper = base + finger1 + finger2
-    
-    # The TCP is currently around [0,0,0] (the space between the fingers).
-    # Rotate and translate
-    gripper.rotate(rotation_matrix, center=(0,0,0))
+    gripper = base + f1 + f2
+    gripper.rotate(R, center=(0, 0, 0))
     gripper.translate(position)
-
     return gripper
 
 
-def review_gripper(pcd: o3d.geometry.PointCloud, gripper_mesh: o3d.geometry.TriangleMesh, position: np.ndarray) -> bool:
+# ---------------------------------------------------------------------------
+# Gripper review (first-person flight-sim view)
+# ---------------------------------------------------------------------------
+
+def review_gripper(
+    pcd: o3d.geometry.PointCloud,
+    gripper_mesh: o3d.geometry.TriangleMesh,
+    position: np.ndarray,
+    direction: np.ndarray,
+) -> Tuple[bool, Optional[np.ndarray]]:
     """
-    Open a standard visualizer showing the point cloud and gripper.
-    User can rotate the gripper using I/K, J/L, U/O.
-    Press C to confirm, or X to discard.
-    Returns True if confirmed, False if discarded.
+    First-person flight-sim gripper review.
+    Returns (confirmed, 4x4_transform_matrix).
     """
-    confirmed = [True] # Default to true if they just close the window
-    
-    def on_discard(vis):
-        confirmed[0] = False
-        vis.close()
-        return False
-        
-    def on_confirm(vis):
-        confirmed[0] = True
-        vis.close()
-        return False
+    confirmed = [True]
+
+    dir_norm = np.linalg.norm(direction)
+    z_axis   = direction / dir_norm if dir_norm >= 1e-6 else np.array([0.0, 0.0, 1.0])
+    x_axis   = np.array([1.0, 0.0, 0.0]) if abs(z_axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    x_axis  -= np.dot(x_axis, z_axis) * z_axis
+    x_axis  /= np.linalg.norm(x_axis)
+    y_axis   = np.cross(z_axis, x_axis)
+
+    state = {"pos": position.copy(), "fwd": z_axis, "up": y_axis, "right": x_axis, "zoom": 0.05}
+
+    def update_camera(vis, init=False):
+        vc = vis.get_view_control()
+        if vc is not None:
+            lookat = state["pos"] + state["fwd"] * 0.1
+            front  = -state["fwd"] + state["up"] * 0.15
+            front /= np.linalg.norm(front)
+            vc.set_lookat(lookat); vc.set_front(front); vc.set_up(state["up"])
+            if init:
+                vc.set_zoom(state["zoom"])
+
+    def on_discard(vis): confirmed[0] = False; vis.close(); return False
+    def on_confirm(vis): confirmed[0] = True;  vis.close(); return False
 
     def get_rot_cb(axis, sign):
         def cb(vis):
-            angle = np.radians(5 * sign)
-            rot_xyz = [0.0, 0.0, 0.0]
-            rot_xyz[axis] = angle
-            R = gripper_mesh.get_rotation_matrix_from_xyz(rot_xyz)
-            gripper_mesh.rotate(R, center=position)
+            angle    = np.radians(5 * sign)
+            rot_axis = [state["right"], state["up"], state["fwd"]][axis]
+            R        = o3d.geometry.get_rotation_matrix_from_axis_angle(rot_axis * angle)
+            gripper_mesh.rotate(R, center=state["pos"])
             vis.update_geometry(gripper_mesh)
-            return False
+            state["fwd"]   = R @ state["fwd"]
+            state["up"]    = R @ state["up"]
+            state["right"] = R @ state["right"]
+            update_camera(vis); return False
+        return cb
+
+    def get_trans_cb(axis, sign):
+        def cb(vis):
+            step  = 0.005 * sign
+            delta = [state["right"], state["up"], state["fwd"]][axis] * step
+            state["pos"] += delta
+            gripper_mesh.translate(delta, relative=True)
+            vis.update_geometry(gripper_mesh)
+            update_camera(vis); return False
         return cb
 
     vis = o3d.visualization.VisualizerWithKeyCallback()
-    vis.create_window(window_name="Review Gripper - 'C' Confirm, 'X' Discard | Rotate: W/S (Pitch), A/D (Yaw), Q/E (Roll)", width=1280, height=720)
+    vis.create_window(
+        window_name=(
+            "Review Gripper  |  'C': Confirm  'X': Discard  "
+            "|  W/S Pitch  A/D Yaw  Q/E Roll  |  Arrows Strafe  R/F Thrust"
+        ),
+        width=1280, height=720,
+    )
     vis.add_geometry(pcd)
     vis.add_geometry(gripper_mesh)
-    
+
+    # Cyan sphere marks the original pruning point
+    max_ext = pcd.get_axis_aligned_bounding_box().get_max_extent()
+    marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.005)
+    marker.paint_uniform_color([0.0, 1.0, 1.0])
+    marker.translate(position)
+    vis.add_geometry(marker)
+
+    # Dynamic zoom
+    pcd_ext     = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
+    grip_ext    = np.linalg.norm(gripper_mesh.get_axis_aligned_bounding_box().get_extent())
+    if pcd_ext > 1e-6:
+        state["zoom"] = max(0.01, min((grip_ext / pcd_ext) * 1.5, 1.0))
+
+    update_camera(vis, init=True)
+
     opt = vis.get_render_option()
-    if opt is not None:
+    if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
 
     vis.register_key_callback(ord('C'), on_confirm)
     vis.register_key_callback(ord('X'), on_discard)
-    
-    # Rotation keys
-    vis.register_key_callback(ord('W'), get_rot_cb(0, 1))   # Pitch up (X-axis)
-    vis.register_key_callback(ord('S'), get_rot_cb(0, -1))  # Pitch down
-    vis.register_key_callback(ord('A'), get_rot_cb(1, 1))   # Yaw left (Y-axis)
-    vis.register_key_callback(ord('D'), get_rot_cb(1, -1))  # Yaw right
-    vis.register_key_callback(ord('Q'), get_rot_cb(2, 1))   # Roll CCW (Z-axis)
-    vis.register_key_callback(ord('E'), get_rot_cb(2, -1))  # Roll CW
-    
-    vis.run()
-    vis.destroy_window()
-    return confirmed[0]
+    vis.register_key_callback(ord('W'), get_rot_cb(0, -1))
+    vis.register_key_callback(ord('S'), get_rot_cb(0,  1))
+    vis.register_key_callback(ord('A'), get_rot_cb(1, -1))
+    vis.register_key_callback(ord('D'), get_rot_cb(1,  1))
+    vis.register_key_callback(ord('Q'), get_rot_cb(2,  1))
+    vis.register_key_callback(ord('E'), get_rot_cb(2, -1))
+    vis.register_key_callback(265, get_trans_cb(1,  1))   # Up
+    vis.register_key_callback(264, get_trans_cb(1, -1))   # Down
+    vis.register_key_callback(263, get_trans_cb(0,  1))   # Left
+    vis.register_key_callback(262, get_trans_cb(0, -1))   # Right
+    vis.register_key_callback(ord('R'), get_trans_cb(2,  1))
+    vis.register_key_callback(ord('F'), get_trans_cb(2, -1))
+
+    vis.run(); vis.destroy_window()
+
+    T = np.eye(4)
+    T[:3, 0] = state["right"]; T[:3, 1] = state["up"]
+    T[:3, 2] = state["fwd"];   T[:3, 3] = state["pos"]
+    return confirmed[0], T
 
 
 # ---------------------------------------------------------------------------
-# Interactive viewer
+# Interactive point picker
 # ---------------------------------------------------------------------------
 
 _vis_global: Optional[o3d.visualization.VisualizerWithEditing] = None
 
 
-def pick_points(pcd: o3d.geometry.PointCloud,
-                window_name: str = "Shift+Click: 1st=pruning pt, 2nd=branch pt  |  Q=generate gripper") -> list:
-    """
-    Open an interactive Open3D window and return a list of picked point indices.
-
-    The user should:
-      1. Shift + Left Click  – pick a point (up to 2)
-      2. Shift + Right Click – undo the last pick
-      3. Press Q             – confirm and close
-    """
+def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") -> list:
     global _vis_global
     _vis_global = o3d.visualization.VisualizerWithEditing()
     _vis_global.create_window(window_name=window_name, width=1280, height=720)
     _vis_global.add_geometry(pcd)
-
     opt = _vis_global.get_render_option()
-    if opt is not None:
+    if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
-
     _vis_global.run()
     _vis_global.destroy_window()
     return list(_vis_global.get_picked_points())
 
 
 # ---------------------------------------------------------------------------
-# Main window
+# Annotation Management Dialog
 # ---------------------------------------------------------------------------
 
-class BranchClusteringWindow(QMainWindow):
-    """
-    Main application window.
+class ManageAnnotationsDialog(QDialog):
+    """Dialog to review, delete individual, or delete all annotations for a file."""
 
-    Annotation loop (started by "Start Annotation"):
-      Each round: open viewer → user picks exactly 2 points →
-        1st pick = pruning point (saved as a coordinate)
-        2nd pick = any point on the branch (used to identify the cluster)
-      → gripper is generated and reviewed →
-      → all cluster points + pruning point saved to JSON immediately →
-      viewer reopens with that cluster greyed out.
+    def __init__(self, ply_name: str, annotations: list, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Manage Annotations — {ply_name}")
+        self.setMinimumSize(700, 400)
+        self._annotations = list(annotations)  # local working copy
 
-      Pressing Q with 0 picks ends the session.
-    """
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+        layout.setContentsMargins(16, 16, 16, 16)
 
-    # Colour used to mark already-annotated clusters in the viewer
+        info = QLabel(
+            f"<b>{len(self._annotations)}</b> annotation(s) for <b>{ply_name}</b>.<br>"
+            "Select one or more entries below and click Delete Selected, or clear all."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        self._list = QListWidget()
+        self._list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self._list.setStyleSheet(
+            "QListWidget { background: #16213e; color: #e0e0e0; font-size: 11pt; }"
+            "QListWidget::item:selected { background: #2980b9; color: white; }"
+        )
+        self._populate_list()
+        layout.addWidget(self._list)
+
+        btn_row = QHBoxLayout()
+        self._btn_del = QPushButton("🗑  Delete Selected")
+        self._btn_del.setStyleSheet(
+            "background: #c0392b; color: white; border-radius: 5px; padding: 6px 14px;"
+        )
+        self._btn_del.clicked.connect(self._delete_selected)
+        btn_row.addWidget(self._btn_del)
+
+        self._btn_del_all = QPushButton("🗑  Delete ALL for this File")
+        self._btn_del_all.setStyleSheet(
+            "background: #922b21; color: white; border-radius: 5px; padding: 6px 14px;"
+        )
+        self._btn_del_all.clicked.connect(self._delete_all)
+        btn_row.addWidget(self._btn_del_all)
+
+        btn_row.addStretch()
+        btn_close = QPushButton("Close")
+        btn_close.setStyleSheet(
+            "background: #2c3e50; color: white; border-radius: 5px; padding: 6px 14px;"
+        )
+        btn_close.clicked.connect(self.accept)
+        btn_row.addWidget(btn_close)
+        layout.addLayout(btn_row)
+
+        self.setStyleSheet("""
+            QDialog { background: #1a1a2e; color: #e0e0e0; }
+            QLabel  { color: #e0e0e0; font-size: 11pt; }
+        """)
+
+    def _populate_list(self):
+        self._list.clear()
+        for ann in self._annotations:
+            pt   = ann.get("pruning_point", {})
+            xyz  = pt.get("coordinates_xyz", [0, 0, 0])
+            cid  = ann.get("branch_cluster_id", "?")
+            npts = ann.get("branch_point_count", "?")
+            aid  = ann.get("annotation_id", "?")
+            text = (
+                f"[{aid}]  Pruning @ ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})"
+                f"  |  Cluster {cid}  |  {npts:,} branch pts"
+            )
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, aid)
+            self._list.addItem(item)
+
+    def _delete_selected(self):
+        selected = self._list.selectedItems()
+        if not selected:
+            QMessageBox.information(self, "Nothing Selected", "Please select annotation(s) to delete.")
+            return
+        ids_to_remove = {item.data(Qt.UserRole) for item in selected}
+        reply = QMessageBox.question(
+            self, "Confirm Delete",
+            f"Delete {len(ids_to_remove)} annotation(s)?",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            self._annotations = [a for a in self._annotations if a.get("annotation_id") not in ids_to_remove]
+            self._populate_list()
+
+    def _delete_all(self):
+        if not self._annotations:
+            return
+        reply = QMessageBox.question(
+            self, "Confirm Delete All",
+            "Delete ALL annotations for this file?\nThis cannot be undone.",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes:
+            self._annotations = []
+            self._populate_list()
+
+    def get_remaining_annotations(self) -> list:
+        return self._annotations
+
+
+# ---------------------------------------------------------------------------
+# Main Window
+# ---------------------------------------------------------------------------
+
+class BranchAnnotationWindow(QMainWindow):
+
     _ANNOTATED_GREY = np.array([0.38, 0.38, 0.38], dtype=np.float64)
 
-    def __init__(self, ply_path: str = ""):
+    def __init__(self):
         super().__init__()
-        self.setWindowTitle("Branch Clustering & Annotation Tool")
-        self.setGeometry(100, 100, 720, 520)
+        self.setWindowTitle("Branch Detection & Annotation Tool")
+        self.setGeometry(100, 100, 860, 620)
 
-        self._ply_path: str = ply_path
-        self._raw_pcd: Optional[o3d.geometry.PointCloud] = None
-        self._coloured_pcd: Optional[o3d.geometry.PointCloud] = None
-        self._labels: Optional[np.ndarray] = None
-        self._label_to_color: Dict[int, np.ndarray] = {}
-        self._n_clusters: int = 0
+        self._folder_path: str = ""
+        self._ply_files:   List[str] = []          # just basenames
 
-        # Persistent annotation state across the loop
-        self._annotations: list = []
-        self._annotated_cluster_ids: Set[int] = set()
+        # Per-file active state (populated when user selects a file)
+        self._active_ply_name:    str = ""
+        self._active_raw_pcd:     Optional[o3d.geometry.PointCloud] = None
+        self._active_coloured_pcd: Optional[o3d.geometry.PointCloud] = None
+        self._active_labels:      Optional[np.ndarray] = None
+        self._active_label_color: Dict[int, np.ndarray] = {}
+        self._active_n_clusters:  int = 0
+
+        # Folder-wide annotations (keyed by ply basename)
+        self._folder_annotations: Dict[str, dict] = {}
+
+        # Per-session annotation state for the active file
+        self._annotations:            list = []
+        self._annotated_cluster_ids:  Set[int] = set()
 
         self._build_ui()
 
-        if ply_path and os.path.isfile(ply_path):
-            self._load_ply(ply_path)
-
     # ------------------------------------------------------------------
-    # UI construction
+    # UI
     # ------------------------------------------------------------------
 
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
-        root_layout = QVBoxLayout(central)
-        root_layout.setSpacing(14)
-        root_layout.setContentsMargins(20, 20, 20, 20)
+        root = QVBoxLayout(central)
+        root.setSpacing(12)
+        root.setContentsMargins(20, 20, 20, 20)
 
         # Title
-        title = QLabel("Branch Detection & Annotation")
-        font_title = QFont("Segoe UI", 18, QFont.Bold)
-        title.setFont(font_title)
+        title = QLabel("Branch Detection & Annotation Tool")
+        title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet("color: #2ecc71;")
-        root_layout.addWidget(title)
+        root.addWidget(title)
 
-        subtitle = QLabel(
-            "Load a PLY point cloud → cluster branches with DBSCAN → "
-            "pick a pruning point + branch hint per round in the 3-D viewer."
+        instructions = QLabel(
+            "Welcome to the Branch Detection & Annotation Tool!\n\n"
+            "Stage 1: Point Cloud Setup & Picking\n"
+            "1. Select a folder containing PLY files (pre-cluster with clusterPly.py first).\n"
+            "2. Select a PLY file from the list and click 'Annotate Selected File'.\n"
+            "3. Use Shift + Left Click to pick exactly two points on the SAME branch:\n"
+            "   • First point: The exact pruning location.\n"
+            "   • Second point: A hint point on the same target branch.\n"
+            "4. Press Q or Escape to generate the virtual gripper.\n\n"
+            "Stage 2: Gripper Piloting (First-Person View)\n"
+            "The camera is attached directly to the gripper. Pilot it into position:\n"
+            "• Orientation: W/S (Pitch Up/Down) | A/D (Yaw Left/Right) | Q/E (Roll CCW/CW)\n"
+            "• Translation: Arrow Keys (Strafe Up/Down/Left/Right) | R/F (Thrust Forward/Backward)\n"
+            "• Actions: Press C to confirm & save 4×4 pose to JSON. Press X to discard."
         )
-        subtitle.setWordWrap(True)
-        subtitle.setStyleSheet("color: #aaa; font-size: 11pt;")
-        root_layout.addWidget(subtitle)
+        instructions.setWordWrap(True)
+        instructions.setStyleSheet("color: #aaa; font-size: 10pt;")
+        root.addWidget(instructions)
 
-        # ---- File section ----
-        file_group = QGroupBox("Point Cloud File")
-        file_layout = QHBoxLayout(file_group)
+        sep = QFrame(); sep.setFrameShape(QFrame.HLine); sep.setStyleSheet("color: #333;")
+        root.addWidget(sep)
 
-        self._lbl_file = QLabel("No file loaded.")
-        self._lbl_file.setStyleSheet("color: #ccc;")
-        file_layout.addWidget(self._lbl_file, stretch=1)
+        # Folder selection
+        folder_grp = QGroupBox("Dataset Folder")
+        folder_row = QHBoxLayout(folder_grp)
+        self._lbl_folder = QLabel("No folder selected.")
+        self._lbl_folder.setStyleSheet("color: #ccc;")
+        folder_row.addWidget(self._lbl_folder, stretch=1)
+        btn_browse = QPushButton("Browse Folder…")
+        btn_browse.setFixedWidth(130)
+        btn_browse.clicked.connect(self._browse_folder)
+        folder_row.addWidget(btn_browse)
+        root.addWidget(folder_grp)
 
-        btn_open = QPushButton("Browse…")
-        btn_open.setFixedWidth(100)
-        btn_open.clicked.connect(self._browse_ply)
-        file_layout.addWidget(btn_open)
+        # File list
+        list_grp    = QGroupBox("PLY Files")
+        list_layout = QVBoxLayout(list_grp)
 
-        root_layout.addWidget(file_group)
+        legend = QLabel("  ○ Ready   ✅ Annotated   ⚠️ Missing clusters (run clusterPly.py first)")
+        legend.setStyleSheet("color: #888; font-size: 9pt;")
+        list_layout.addWidget(legend)
 
-        # ---- Clustering parameters ----
-        param_group = QGroupBox("DBSCAN Clustering Parameters")
-        param_layout = QFormLayout(param_group)
-
-        self._spin_eps = QDoubleSpinBox()
-        self._spin_eps.setRange(0.001, 5.0)
-        self._spin_eps.setSingleStep(0.005)
-        self._spin_eps.setDecimals(4)
-        self._spin_eps.setValue(0.02)
-        self._spin_eps.setToolTip(
-            "Neighbourhood search radius (eps) in metres.  "
-            "Increase if branches appear fragmented."
+        self._file_list = QListWidget()
+        self._file_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._file_list.setStyleSheet(
+            "QListWidget { background: #16213e; color: #e0e0e0; font-size: 11pt; }"
+            "QListWidget::item:selected { background: #2980b9; color: white; }"
+            "QListWidget::item:hover    { background: #1f3a5f; }"
         )
-        param_layout.addRow("Epsilon (radius):", self._spin_eps)
+        self._file_list.itemSelectionChanged.connect(self._on_file_selection_changed)
+        list_layout.addWidget(self._file_list)
 
-        self._spin_min = QSpinBox()
-        self._spin_min.setRange(1, 5000)
-        self._spin_min.setValue(10)
-        self._spin_min.setToolTip(
-            "Minimum number of points required to form a cluster core.  "
-            "Increase to ignore small noisy regions."
+        root.addWidget(list_grp, stretch=1)
+
+        # Action buttons
+        btn_row = QHBoxLayout()
+
+        self._btn_annotate = QPushButton("▶  Annotate Selected File")
+        self._btn_annotate.setEnabled(False)
+        self._btn_annotate.setFixedHeight(40)
+        self._btn_annotate.setStyleSheet(
+            "font-size: 13pt; background: #2980b9; color: white; border-radius: 6px;"
         )
-        param_layout.addRow("Min. samples:", self._spin_min)
+        self._btn_annotate.clicked.connect(self._start_annotation)
+        btn_row.addWidget(self._btn_annotate)
 
-        root_layout.addWidget(param_group)
+        self._btn_manage = QPushButton("🗂  Manage Annotations…")
+        self._btn_manage.setEnabled(False)
+        self._btn_manage.setFixedHeight(40)
+        self._btn_manage.setStyleSheet(
+            "font-size: 13pt; background: #8e44ad; color: white; border-radius: 6px;"
+        )
+        self._btn_manage.clicked.connect(self._manage_annotations)
+        btn_row.addWidget(self._btn_manage)
 
-        # ---- Status / progress ----
+        root.addLayout(btn_row)
+
+        # Progress / status
         self._progress = QProgressBar()
-        self._progress.setRange(0, 0)   # indeterminate
+        self._progress.setRange(0, 0)
         self._progress.setVisible(False)
-        root_layout.addWidget(self._progress)
+        root.addWidget(self._progress)
 
         self._lbl_status = QLabel("Ready.")
         self._lbl_status.setWordWrap(True)
         self._lbl_status.setStyleSheet("color: #aaa; font-style: italic;")
-        root_layout.addWidget(self._lbl_status)
+        root.addWidget(self._lbl_status)
 
-        # ---- Action buttons ----
-        btn_row = QHBoxLayout()
-
-        self._btn_cluster = QPushButton("Cluster Branches")
-        self._btn_cluster.setEnabled(False)
-        self._btn_cluster.setFixedHeight(40)
-        self._btn_cluster.setStyleSheet(
-            "font-size: 13pt; background: #27ae60; color: white; "
-            "border-radius: 6px;"
-        )
-        self._btn_cluster.clicked.connect(self._run_clustering)
-        btn_row.addWidget(self._btn_cluster)
-
-        self._btn_annotate = QPushButton("▶  Start Annotation")
-        self._btn_annotate.setEnabled(False)
-        self._btn_annotate.setFixedHeight(40)
-        self._btn_annotate.setStyleSheet(
-            "font-size: 13pt; background: #2980b9; color: white; "
-            "border-radius: 6px;"
-        )
-        self._btn_annotate.clicked.connect(self._run_annotation_loop)
-        btn_row.addWidget(self._btn_annotate)
-
-        root_layout.addLayout(btn_row)
-
-        # ---- Result label ----
         self._lbl_result = QLabel("")
         self._lbl_result.setWordWrap(True)
         self._lbl_result.setStyleSheet("color: #f1c40f; font-size: 11pt;")
-        root_layout.addWidget(self._lbl_result)
+        root.addWidget(self._lbl_result)
 
-        root_layout.addStretch()
-
-        # Global dark stylesheet
+        # Global stylesheet
         self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #1a1a2e;
-                color: #e0e0e0;
-                font-family: 'Segoe UI', Arial, sans-serif;
-                font-size: 11pt;
-            }
-            QGroupBox {
-                border: 1px solid #444;
-                border-radius: 6px;
-                margin-top: 10px;
-                padding: 8px;
-                font-size: 11pt;
-                color: #ccc;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 10px;
-                padding: 0 4px;
-                color: #2ecc71;
-            }
-            QPushButton {
-                border-radius: 5px;
-                padding: 6px 14px;
-            }
-            QPushButton:hover { opacity: 0.85; }
-            QPushButton:disabled {
-                background: #444;
-                color: #777;
-            }
-            QDoubleSpinBox, QSpinBox {
-                background: #16213e;
-                border: 1px solid #555;
-                border-radius: 4px;
-                padding: 3px 6px;
-                color: #e0e0e0;
-            }
-            QProgressBar {
-                border: 1px solid #555;
-                border-radius: 4px;
-                background: #16213e;
-                height: 14px;
-            }
+            QMainWindow, QWidget { background: #1a1a2e; color: #e0e0e0;
+                                   font-family: 'Segoe UI', Arial, sans-serif; font-size: 11pt; }
+            QGroupBox { border: 1px solid #444; border-radius: 6px;
+                        margin-top: 10px; padding: 8px; font-size: 11pt; color: #ccc; }
+            QGroupBox::title { subcontrol-origin: margin; left: 10px;
+                               padding: 0 4px; color: #2ecc71; }
+            QPushButton { border-radius: 5px; padding: 6px 14px; }
+            QPushButton:hover    { opacity: 0.85; }
+            QPushButton:disabled { background: #444; color: #777; }
+            QProgressBar { border: 1px solid #555; border-radius: 4px;
+                           background: #16213e; height: 14px; }
             QProgressBar::chunk { background: #2ecc71; }
         """)
 
     # ------------------------------------------------------------------
-    # Slots – file / clustering
+    # Folder / file management
     # ------------------------------------------------------------------
 
-    def _browse_ply(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Open PLY File", self._ply_path or os.getcwd(),
-            "PLY Files (*.ply);;All Files (*)"
+    def _browse_folder(self):
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Dataset Folder", self._folder_path or os.path.expanduser("~")
         )
-        if path:
-            self._load_ply(path)
+        if folder:
+            self._load_folder(folder)
 
-    def _load_ply(self, path: str):
-        self._lbl_status.setText(f"Loading {os.path.basename(path)} …")
+    def _load_folder(self, folder: str):
+        self._folder_path = folder
+        self._lbl_folder.setText(folder)
+
+        # Load existing annotations file if present
+        ann_path = os.path.join(folder, ANNOTATIONS_FILE)
+        if os.path.isfile(ann_path):
+            try:
+                with open(ann_path) as fh:
+                    data = json.load(fh)
+                self._folder_annotations = data.get("files", {})
+            except Exception:
+                self._folder_annotations = {}
+        else:
+            self._folder_annotations = {}
+
+        # Enumerate PLY files
+        self._ply_files = sorted(
+            f for f in os.listdir(folder) if f.lower().endswith(".ply")
+        )
+
+        self._refresh_file_list()
+        self._lbl_status.setText(
+            f"Loaded folder: {folder}  —  {len(self._ply_files)} PLY file(s) found."
+        )
+        self._btn_annotate.setEnabled(False)
+        self._btn_manage.setEnabled(False)
+
+    def _refresh_file_list(self):
+        self._file_list.clear()
+        for name in self._ply_files:
+            npz  = os.path.join(self._folder_path, os.path.splitext(name)[0] + "_clusters.npz")
+            anns = self._folder_annotations.get(name, {}).get("annotations", [])
+
+            if not os.path.isfile(npz):
+                status = STATUS_NO_CLUSTERS
+            elif anns:
+                status = STATUS_ANNOTATED
+            else:
+                status = STATUS_READY
+
+            icon = STATUS_ICONS[status]
+            tip  = STATUS_TIPS[status]
+            n_anns = len(anns)
+            label  = f"  {icon}  {name}"
+            if status == STATUS_ANNOTATED:
+                label += f"   [{n_anns} annotation(s)]"
+
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, name)
+            item.setToolTip(tip)
+            if status == STATUS_NO_CLUSTERS:
+                item.setForeground(QColor("#e67e22"))
+            elif status == STATUS_ANNOTATED:
+                item.setForeground(QColor("#2ecc71"))
+            self._file_list.addItem(item)
+
+    def _on_file_selection_changed(self):
+        items = self._file_list.selectedItems()
+        if not items:
+            self._btn_annotate.setEnabled(False)
+            self._btn_manage.setEnabled(False)
+            return
+        name = items[0].data(Qt.UserRole)
+        npz  = os.path.join(self._folder_path, os.path.splitext(name)[0] + "_clusters.npz")
+        anns = self._folder_annotations.get(name, {}).get("annotations", [])
+
+        has_clusters = os.path.isfile(npz)
+        self._btn_annotate.setEnabled(has_clusters)
+        self._btn_manage.setEnabled(bool(anns))
+
+    # ------------------------------------------------------------------
+    # Load active file
+    # ------------------------------------------------------------------
+
+    def _load_active_file(self, ply_name: str) -> bool:
+        """Load PLY + clusters for the selected file. Returns False on failure."""
+        ply_path = os.path.join(self._folder_path, ply_name)
+        self._lbl_status.setText(f"Loading {ply_name} …")
         QApplication.processEvents()
 
         try:
-            pcd = o3d.io.read_point_cloud(path)
+            pcd = o3d.io.read_point_cloud(ply_path)
         except Exception as exc:
-            QMessageBox.critical(self, "Load Error", str(exc))
-            return
+            QMessageBox.critical(self, "Load Error", str(exc)); return False
 
         if len(pcd.points) == 0:
-            QMessageBox.warning(self, "Empty File",
-                                "The selected PLY file contains no points.")
-            return
+            QMessageBox.warning(self, "Empty File", f"{ply_name} contains no points."); return False
 
-        self._ply_path = path
-        self._raw_pcd = pcd
-        self._coloured_pcd = None
-        self._labels = None
-        self._label_to_color = {}
-        self._n_clusters = 0
-        self._annotations = []
-        self._annotated_cluster_ids = set()
+        result = load_clusters(ply_path)
+        if result is None:
+            QMessageBox.warning(
+                self, "No Cluster Data",
+                f"Cluster file not found for {ply_name}.\n\n"
+                "Please run clusterPly.py on this folder first:\n\n"
+                f"    uv run clusterPly.py \"{self._folder_path}\""
+            ); return False
 
-        n_pts = len(pcd.points)
-        self._lbl_file.setText(f"{os.path.basename(path)}  —  {n_pts:,} points")
+        labels, n_clusters, lbl_color = result
+        coloured = apply_labels_to_pcd(pcd, labels, lbl_color)
+
+        self._active_ply_name     = ply_name
+        self._active_raw_pcd      = pcd
+        self._active_coloured_pcd = coloured
+        self._active_labels       = labels
+        self._active_label_color  = lbl_color
+        self._active_n_clusters   = n_clusters
+
+        # Restore existing annotations for this file
+        file_data = self._folder_annotations.get(ply_name, {})
+        self._annotations           = list(file_data.get("annotations", []))
+        self._annotated_cluster_ids = {
+            a.get("branch_cluster_id") for a in self._annotations
+        }
+
         self._lbl_status.setText(
-            f"File loaded ({n_pts:,} points). "
-            "Adjust parameters and click 'Cluster Branches'."
+            f"Loaded {ply_name}  ({len(pcd.points):,} pts,  {n_clusters} clusters). "
+            f"Existing annotations: {len(self._annotations)}."
         )
-        self._btn_cluster.setEnabled(True)
-        self._btn_annotate.setEnabled(False)
-        self._lbl_result.setText("")
+        return True
 
-    def _run_clustering(self):
-        if self._raw_pcd is None:
-            return
+    # ------------------------------------------------------------------
+    # Annotation save
+    # ------------------------------------------------------------------
 
-        eps = self._spin_eps.value()
-        min_s = self._spin_min.value()
+    def _save_folder_annotations(self):
+        """Write folder-wide annotations.json."""
+        ann_path = os.path.join(self._folder_path, ANNOTATIONS_FILE)
 
-        self._btn_cluster.setEnabled(False)
-        self._btn_annotate.setEnabled(False)
-        self._progress.setVisible(True)
-        self._lbl_status.setText("Clustering … (this may take a moment)")
-        QApplication.processEvents()
+        # Merge current file's annotations back into the folder dict
+        self._folder_annotations[self._active_ply_name] = {
+            "n_clusters":         self._active_n_clusters,
+            "dbscan_eps":         DBSCAN_EPS,
+            "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
+            "annotations":        self._annotations,
+        }
 
-        try:
-            coloured, labels, n_cl, lbl_color = cluster_point_cloud(
-                self._raw_pcd, eps=eps, min_samples=min_s
+        with open(ann_path, "w") as fh:
+            json.dump(
+                {
+                    "folder": self._folder_path,
+                    "dbscan_eps":         DBSCAN_EPS,
+                    "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
+                    "files": self._folder_annotations,
+                },
+                fh, indent=2,
             )
-        except Exception as exc:
-            QMessageBox.critical(self, "Clustering Error", str(exc))
-            self._btn_cluster.setEnabled(True)
-            self._progress.setVisible(False)
-            return
-
-        self._coloured_pcd = coloured
-        self._labels = labels
-        self._n_clusters = n_cl
-        self._label_to_color = lbl_color
-
-        # Reset annotation state whenever we re-cluster
-        self._annotations = []
-        self._annotated_cluster_ids = set()
-
-        noise_pts = int(np.sum(labels == -1))
-        self._lbl_status.setText(
-            f"Clustering complete: {n_cl} branches detected, "
-            f"{noise_pts:,} noise points."
-        )
-        self._lbl_result.setText(
-            f"✔  {n_cl} branch cluster(s) found.  "
-            "Click 'Start Annotation' to begin picking."
-        )
-        self._btn_cluster.setEnabled(True)
-        self._btn_annotate.setEnabled(True)
-        self._progress.setVisible(False)
+        return ann_path
 
     # ------------------------------------------------------------------
     # Annotation loop
     # ------------------------------------------------------------------
 
     def _build_display_pcd(self) -> o3d.geometry.PointCloud:
-        """
-        Return a copy of the coloured point cloud where every already-annotated
-        cluster is rendered in a flat grey so the user can tell it apart.
-        """
-        display = copy.deepcopy(self._coloured_pcd)
+        display = copy.deepcopy(self._active_coloured_pcd)
         if self._annotated_cluster_ids:
             colors = np.asarray(display.colors).copy()
             for cid in self._annotated_cluster_ids:
-                mask = self._labels == cid
-                colors[mask] = self._ANNOTATED_GREY
+                colors[self._active_labels == cid] = self._ANNOTATED_GREY
             display.colors = o3d.utility.Vector3dVector(colors)
         return display
 
-    def _save_annotations(self):
-        """Write the current annotation list to the JSON file next to the PLY."""
-        out_path = os.path.splitext(self._ply_path)[0] + "_annotations.json"
-        with open(out_path, "w") as fh:
-            json.dump(
-                {
-                    "ply_file": os.path.basename(self._ply_path),
-                    "n_clusters": self._n_clusters,
-                    "dbscan_eps": self._spin_eps.value(),
-                    "dbscan_min_samples": self._spin_min.value(),
-                    "annotations": self._annotations,
-                },
-                fh,
-                indent=2,
-            )
-        return out_path
+    def _start_annotation(self):
+        items = self._file_list.selectedItems()
+        if not items:
+            return
+        ply_name = items[0].data(Qt.UserRole)
 
-    def _run_annotation_loop(self):
-        """
-        Iterative annotation loop.
-
-        Each round:
-          • Opens the 3-D viewer (already-annotated clusters shown in grey).
-          • User picks exactly 2 points with Shift + Left Click, then presses Q.
-              – 0 picks  → end the session gracefully.
-              – 1 pick   → show an error dialog, reopen the viewer (same round).
-              – >2 picks → show an error dialog, reopen the viewer (same round).
-              – 2 picks  → 1st = pruning point, 2nd = branch hint.
-                           If the hint lands on noise → error, retry.
-          • Generate 3D Gripper model at pruning point.
-          • Open review visualizer. If confirmed ('C'), record and save. If discarded ('X'), retry.
-        """
-        if self._coloured_pcd is None:
+        if not self._load_active_file(ply_name):
             return
 
         self._btn_annotate.setEnabled(False)
-        self._btn_cluster.setEnabled(False)
-        all_points = np.asarray(self._coloured_pcd.points)
-        round_num = len(self._annotations)  # resume count if re-entering
+        self._btn_manage.setEnabled(False)
+
+        all_points = np.asarray(self._active_coloured_pcd.points)
+        round_num  = len(self._annotations)
 
         while True:
             round_num_display = round_num + 1
-            n_done = len(self._annotations)
-            n_grey = len(self._annotated_cluster_ids)
+            n_done  = len(self._annotations)
+            n_grey  = len(self._annotated_cluster_ids)
 
             win_title = (
-                f"Round {round_num_display}  |  "
-                f"{n_done} annotation(s) saved  |  "
-                f"{n_grey} cluster(s) greyed out  |  "
+                f"[{ply_name}]  Round {round_num_display}  |  "
+                f"{n_done} annotation(s) saved  |  {n_grey} cluster(s) greyed out  |  "
                 "Shift+Click: 1st=pruning pt, 2nd=branch pt  |  Q=generate gripper"
             )
             self._lbl_status.setText(
                 f"[Round {round_num_display}]  Shift+Click the PRUNING POINT first, "
-                "then any point on the TARGET BRANCH.  "
-                "Press Q to review gripper.  Pick 0 points + Q to finish."
+                "then any point on the SAME BRANCH. "
+                "Press Q to review gripper. Pick 0 points + Q to finish."
             )
             QApplication.processEvents()
 
             display_pcd = self._build_display_pcd()
-            picked = pick_points(display_pcd, window_name=win_title)
-            n_picked = len(picked)
+            picked      = pick_points(display_pcd, window_name=win_title)
+            n_picked    = len(picked)
 
-            # ---- 0 picks: user wants to end the session ----
             if n_picked == 0:
                 self._lbl_status.setText(
-                    f"Annotation session ended.  "
-                    f"{len(self._annotations)} pair(s) saved in total."
+                    f"Annotation session ended. {len(self._annotations)} pair(s) saved in total."
                 )
-                print(f"\n[Annotation] Session ended. "
-                      f"{len(self._annotations)} pair(s) saved.")
+                print(f"\n[Annotation] Session ended. {len(self._annotations)} pair(s) saved.")
                 break
 
-            # ---- 1 pick: invalid, retry ----
             if n_picked == 1:
                 QMessageBox.warning(
-                    self,
-                    "Only 1 Point Picked",
+                    self, "Only 1 Point Picked",
                     "You picked only 1 point, but exactly 2 are required:\n\n"
                     "  1st  →  pruning point\n"
-                    "  2nd  →  any point on the target branch\n\n"
+                    "  2nd  →  any point on the SAME branch\n\n"
                     "Tip: to end the session, press Q without picking anything.\n\n"
                     "The viewer will reopen — please try again."
-                )
-                continue   # reopen same round
+                ); continue
 
-            # ---- >2 picks: invalid, retry ----
             if n_picked > 2:
                 QMessageBox.warning(
-                    self,
-                    f"Too Many Points ({n_picked})",
-                    f"You picked {n_picked} points, but exactly 2 are required:\n\n"
-                    "  1st  →  pruning point\n"
-                    "  2nd  →  any point on the target branch\n\n"
+                    self, f"Too Many Points ({n_picked})",
+                    f"You picked {n_picked} points, but exactly 2 are required.\n\n"
                     "Tip: use Shift + Right Click to undo a pick.\n\n"
                     "The viewer will reopen — please try again."
-                )
-                continue   # reopen same round
+                ); continue
 
-            # ---- Exactly 2 picks ----
             pruning_idx = int(picked[0])
             hint_idx    = int(picked[1])
-
             pruning_coord = all_points[pruning_idx].tolist()
             hint_coord    = all_points[hint_idx].tolist()
-            cluster_id    = int(self._labels[hint_idx])
+            cluster_id    = int(self._active_labels[hint_idx])
 
-            # Branch hint must belong to a real cluster (not noise)
             if cluster_id == -1:
                 QMessageBox.warning(
-                    self,
-                    "Hint Point is Noise",
-                    "Your branch hint point (2nd pick) falls in the noise region "
-                    "(shown in dark grey) — it does not belong to any cluster.\n\n"
-                    "Please pick a point that lies on a coloured branch.\n\n"
+                    self, "Hint Point is Noise",
+                    "Your branch hint point (2nd pick) is in the noise region (dark grey).\n\n"
+                    "Please pick a point on a coloured branch.\n\n"
                     "The viewer will reopen — please try again."
-                )
-                continue
+                ); continue
 
-            # ---- Generate and Review Gripper ----
-            direction = np.array(hint_coord) - np.array(pruning_coord)
+            pruning_cluster_id = int(self._active_labels[pruning_idx])
+            if pruning_cluster_id != cluster_id:
+                QMessageBox.warning(
+                    self, "Cluster Mismatch",
+                    "The pruning point (1st pick) and the branch hint (2nd pick) "
+                    "do not belong to the same branch/cluster.\n\n"
+                    "Please pick both points on the exact same coloured branch.\n\n"
+                    "The viewer will reopen — please try again."
+                ); continue
+
+            direction    = np.array(hint_coord) - np.array(pruning_coord)
             gripper_mesh = create_gripper_mesh(np.array(pruning_coord), direction)
-            
-            # Review stage
+
             self._lbl_status.setText(
                 f"[Round {round_num_display}]  Review Gripper. "
-                "Use W/S (Pitch), A/D (Yaw), Q/E (Roll) to rotate. "
-                "Press 'C' to Confirm, or 'X' to Discard and retry."
+                "W/S Pitch | A/D Yaw | Q/E Roll | Arrows Strafe | R/F Thrust. "
+                "C = Confirm, X = Discard."
             )
             QApplication.processEvents()
 
-            confirmed = review_gripper(display_pcd, gripper_mesh, np.array(pruning_coord))
-            
+            confirmed, transform = review_gripper(
+                display_pcd, gripper_mesh, np.array(pruning_coord), direction
+            )
+
             if not confirmed:
-                # User discarded the gripper placement
                 self._lbl_status.setText(
                     f"[Round {round_num_display}]  Gripper discarded. Please pick points again."
                 )
                 QApplication.processEvents()
-                continue # Reopen the pick window for the same round
+                continue
 
-            # Gather all points in the hinted cluster
-            cluster_mask    = self._labels == cluster_id
+            # Gather branch cluster points
+            cluster_mask    = self._active_labels == cluster_id
             cluster_indices = np.where(cluster_mask)[0]
-            branch_points   = [
-                {
-                    "point_index": int(idx),
-                    "coordinates_xyz": all_points[idx].tolist(),
-                }
-                for idx in cluster_indices
-            ]
 
             round_num += 1
-            annotation_entry = {
-                "annotation_id": round_num,
-                "pruning_point": {
-                    "point_index": pruning_idx,
-                    "coordinates_xyz": pruning_coord,
-                },
+            ann_entry = {
+                "annotation_id":     round_num,
+                "pruning_point":     {"point_index": pruning_idx, "coordinates_xyz": pruning_coord},
+                "gripper_transform": transform.tolist(),
                 "branch_cluster_id": cluster_id,
                 "branch_point_count": int(len(cluster_indices)),
-                "branch_points": branch_points,
             }
-
-            self._annotations.append(annotation_entry)
+            self._annotations.append(ann_entry)
             self._annotated_cluster_ids.add(cluster_id)
 
-            out_path = self._save_annotations()
+            out_path = self._save_folder_annotations()
 
             msg = (
-                f"✔  [{round_num}]  Pruning pt @ "
+                f"✔  [{round_num}]  Pruning @ "
                 f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
                 f"Cluster {cluster_id}  ({len(cluster_indices):,} pts)  →  saved."
             )
             self._lbl_result.setText(msg)
             QApplication.processEvents()
-
             print(
                 f"[Annotation {round_num}] "
-                f"Pruning idx={pruning_idx}  "
-                f"Cluster={cluster_id}  ({len(cluster_indices):,} pts)  "
-                f"→ {out_path}"
+                f"Pruning idx={pruning_idx}  Cluster={cluster_id}  "
+                f"({len(cluster_indices):,} pts)  → {out_path}"
             )
 
-        # Re-enable buttons when done
         self._btn_annotate.setEnabled(True)
-        self._btn_cluster.setEnabled(True)
+        self._refresh_file_list()
+        self._on_file_selection_changed()
 
     # ------------------------------------------------------------------
-    # Window events
+    # Manage annotations dialog
     # ------------------------------------------------------------------
 
-    def closeEvent(self, event: QCloseEvent) -> None:
+    def _manage_annotations(self):
+        items = self._file_list.selectedItems()
+        if not items:
+            return
+        ply_name = items[0].data(Qt.UserRole)
+        file_data = self._folder_annotations.get(ply_name, {})
+        anns      = list(file_data.get("annotations", []))
+
+        dlg = ManageAnnotationsDialog(ply_name, anns, parent=self)
+        if dlg.exec_() == QDialog.Accepted:
+            remaining = dlg.get_remaining_annotations()
+            # Re-number
+            for i, a in enumerate(remaining, start=1):
+                a["annotation_id"] = i
+
+            if remaining:
+                self._folder_annotations[ply_name] = dict(file_data, annotations=remaining)
+            else:
+                # No annotations left → remove the key entirely so status shows ○ Ready
+                self._folder_annotations.pop(ply_name, None)
+
+            # Save immediately
+            ann_path = os.path.join(self._folder_path, ANNOTATIONS_FILE)
+            with open(ann_path, "w") as fh:
+                json.dump(
+                    {
+                        "folder": self._folder_path,
+                        "dbscan_eps":         DBSCAN_EPS,
+                        "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
+                        "files": self._folder_annotations,
+                    },
+                    fh, indent=2,
+                )
+
+            n_remaining = len(remaining)
+            n_removed   = len(anns) - n_remaining
+            self._lbl_status.setText(
+                f"Managed annotations for {ply_name}: "
+                f"{n_removed} removed, {n_remaining} remaining."
+            )
+            self._refresh_file_list()
+            self._on_file_selection_changed()
+
+    # ------------------------------------------------------------------
+    # Window close
+    # ------------------------------------------------------------------
+
+    def closeEvent(self, event: QCloseEvent):
         global _vis_global
         try:
             if _vis_global is not None:
@@ -792,16 +957,12 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Branch Clustering & Annotation Tool")
 
-    ply_path = sys.argv[1] if len(sys.argv) > 1 else ""
+    win = BranchAnnotationWindow()
 
-    if not ply_path:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        candidates = [f for f in os.listdir(script_dir) if f.endswith(".ply")]
-        if candidates:
-            ply_path = os.path.join(script_dir, candidates[0])
-            print(f"[Auto-detect] Found PLY file: {ply_path}")
+    # If a folder was passed as CLI argument, load it immediately
+    if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
+        win._load_folder(sys.argv[1])
 
-    win = BranchClusteringWindow(ply_path=ply_path)
     win.show()
     sys.exit(app.exec_())
 
