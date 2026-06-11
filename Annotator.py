@@ -34,14 +34,26 @@ import sys
 import os
 import json
 import copy
+import datetime
 from typing import Optional, Set, Tuple, List
 
-# Force X11 (xcb) backend on GNOME Wayland
-os.environ["QT_QPA_PLATFORM"] = "xcb"
-os.environ["XDG_SESSION_TYPE"] = "x11"
-os.environ["GDK_BACKEND"]      = "x11"
-if "WAYLAND_DISPLAY" in os.environ:
-    del os.environ["WAYLAND_DISPLAY"]
+# --- Redirect stdout and stderr to a log file ---
+try:
+    log_file = open("annotator_app.log", "a", encoding="utf-8")
+    log_file.write(f"\n\n--- App Started at {datetime.datetime.now()} ---\n")
+    sys.stdout = log_file
+    sys.stderr = log_file
+except Exception:
+    pass
+# ------------------------------------------------
+
+# Force X11 (xcb) backend on GNOME Wayland (Linux only)
+if sys.platform.startswith("linux"):
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
+    os.environ["XDG_SESSION_TYPE"] = "x11"
+    os.environ["GDK_BACKEND"]      = "x11"
+    if "WAYLAND_DISPLAY" in os.environ:
+        del os.environ["WAYLAND_DISPLAY"]
 
 import numpy as np
 import open3d as o3d
