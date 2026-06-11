@@ -1,28 +1,30 @@
 """
-PointCloudBranchPruneAnnotator
-=====================================
+Annotator
+=========
 Folder-based annotation workflow:
   1. Select a folder containing PLY point cloud files.
-  2. The file list shows which files are ready, annotated, or missing clusters.
-  3. Select a file and click "Annotate" to open the 3-D picking viewer.
-  4. Annotations are stored in a single 'annotations.json' for the whole folder.
-  5. Select an already-annotated file and click "Manage Annotations" to view,
+  2. Select a file and click "Annotate" to open the 3-D picking viewer.
+  3. Annotations are stored in a single 'annotations.json' for the whole folder.
+  4. Select an already-annotated file and click "Manage Annotations" to view,
      delete individual annotations, or clear all annotations for that file.
 
-Prerequisites
--------------
-Run  clusterPly.py  on the folder first to pre-compute DBSCAN clusters:
-    uv run clusterPly.py /path/to/folder
+No pre-clustering required — clustering is performed on-the-fly per annotation.
 
 Annotation workflow (per file)
 -------------------------------
 Each round in the 3-D viewer:
-  1. Shift + Left Click on the PRUNING POINT   (1st pick)
-  2. Shift + Left Click on ANY POINT ON THE SAME BRANCH  (2nd pick)
-  3. Press Q — a 3D gripper is generated.
-  4. A review window opens (first-person flight-sim view).
-     Press C to confirm and save, or X to discard and retry.
-  Press Q with 0 picks to finish annotating the current file.
+  Stage 1 — Point Picking:
+    1. Shift + Left Click on the PRUNING POINT  (1st pick)
+    2. Shift + Left Click on ANY POINT ON THE SAME BRANCH  (2nd pick / cluster seed)
+    3. Press Q — a cut-plane cuboid is generated at the pruning point.
+
+  Stage 2 — Cuboid Placement (first-person flight-sim view):
+    Pilot the cuboid to the exact cut plane on the branch:
+    • Orientation: W/S Pitch  |  A/D Yaw  |  Q/E Roll
+    • Translation: Arrow Keys Strafe  |  R/F Thrust
+    • Press C to confirm (runs clustering & saves).  X to discard and retry.
+
+  Press Q with 0 picks (Stage 1) to finish annotating the current file.
 
 Based on:
   "3BOT: A Dataset for Robotic Pruning of Trees" (Sensors, 2025)
@@ -32,7 +34,7 @@ import sys
 import os
 import json
 import copy
-from typing import Optional, Dict, Set, Tuple, List
+from typing import Optional, Set, Tuple, List
 
 # Force X11 (xcb) backend on GNOME Wayland
 os.environ["QT_QPA_PLATFORM"] = "xcb"
@@ -45,239 +47,270 @@ import numpy as np
 import open3d as o3d
 from sklearn.cluster import DBSCAN
 
-from PyQt5.QtCore    import Qt
-from PyQt5.QtGui     import QFont, QCloseEvent, QColor, QPixmap, QPainter, QIcon
+from PyQt5.QtCore    import Qt, QSize
+from PyQt5.QtGui     import QFont, QCloseEvent, QColor
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QGroupBox, QMessageBox, QProgressBar,
     QListWidget, QListWidgetItem, QDialog,
-    QDialogButtonBox, QAbstractItemView, QSplitter,
-    QFrame
+    QAbstractItemView, QFrame
 )
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DBSCAN_EPS         = 0.02
-DBSCAN_MIN_SAMPLES = 10
-ANNOTATIONS_FILE   = "annotations.json"
+DBSCAN_EPS         = 0.02       # neighbourhood radius for on-the-fly clustering
+DBSCAN_MIN_SAMPLES = 10         # minimum points per cluster
 
-STATUS_READY       = "ready"        # clusters exist, no annotations yet
-STATUS_ANNOTATED   = "annotated"    # has at least 1 annotation
-STATUS_NO_CLUSTERS = "no_clusters"  # .npz file missing
+# Cuboid (cut-plane) dimensions
+CUBOID_HEIGHT = 0.0025          # along the branch axis (< DBSCAN_EPS → splits cluster)
+CUBOID_SIDE   = 0.08            # square cross-section side length
+
+# Display colours  (RGB in [0, 1])
+COLOR_TREE         = np.array([0.55, 0.75, 0.35])   # all non-annotated points
+COLOR_PAST_BRANCH  = np.array([0.20, 0.55, 0.55])   # previously annotated branches
+COLOR_ACTIVE       = np.array([1.00, 0.60, 0.10])   # cluster found in current round
+
+STATUS_READY     = "ready"      # no annotations yet
+STATUS_ANNOTATED = "annotated"  # has at least 1 annotation
 
 STATUS_ICONS = {
-    STATUS_READY:       "○",
-    STATUS_ANNOTATED:   "✅",
-    STATUS_NO_CLUSTERS: "⚠️",
+    STATUS_READY:     "○",
+    STATUS_ANNOTATED: "✅",
 }
 STATUS_TIPS = {
-    STATUS_READY:       "Ready to annotate",
-    STATUS_ANNOTATED:   "Has annotations — click Manage to review/delete",
-    STATUS_NO_CLUSTERS: "Missing cluster data — run clusterPly.py first",
+    STATUS_READY:     "Ready to annotate",
+    STATUS_ANNOTATED: "Has annotations — click Manage to review/delete",
 }
 
 
-# ---------------------------------------------------------------------------
-# Colour helpers
-# ---------------------------------------------------------------------------
-
-def generate_distinct_colors(n: int) -> np.ndarray:
-    """Return (n, 3) array of visually distinct RGB colours in [0, 1]."""
-    colors = []
-    golden_ratio_conjugate = 0.618033988749895
-    hue = 0.1  # Starting hue
-    for i in range(n):
-        hue = (hue + golden_ratio_conjugate) % 1.0
-        h      = hue * 6.0
-        sector = int(h)
-        f      = h - sector
-        p = 0.95 * (1.0 - 0.75)
-        q = 0.95 * (1.0 - 0.75 * f)
-        t = 0.95 * (1.0 - 0.75 * (1.0 - f))
-        v = 0.95
-        lut = [(v, t, p), (q, v, p), (p, v, t), (p, q, v), (t, p, v), (v, p, q)]
-        colors.append(lut[sector % 6])
-    return np.array(colors, dtype=np.float64)
-
 
 # ---------------------------------------------------------------------------
-# Clustering helpers
+# Cuboid geometry helpers
 # ---------------------------------------------------------------------------
 
-def apply_labels_to_pcd(
-    pcd: o3d.geometry.PointCloud,
-    labels: np.ndarray,
-    label_to_color: Dict[int, np.ndarray],
-) -> o3d.geometry.PointCloud:
-    """Return a coloured copy of *pcd* using *label_to_color*."""
-    points = np.asarray(pcd.points)
-    point_colors = np.zeros((len(points), 3), dtype=np.float64)
-    for lbl, color in label_to_color.items():
-        mask = labels == lbl
-        point_colors[mask] = color
-    coloured = copy.deepcopy(pcd)
-    coloured.colors = o3d.utility.Vector3dVector(point_colors)
-    return coloured
-
-
-def load_clusters(ply_path: str) -> Optional[Tuple[np.ndarray, int, Dict[int, np.ndarray]]]:
-    """
-    Load pre-computed DBSCAN labels from the companion .npz file.
-    Returns (labels, n_clusters, label_to_color) or None if .npz is missing.
-    """
-    npz_path = os.path.splitext(ply_path)[0] + "_clusters.npz"
-    if not os.path.isfile(npz_path):
-        return None
-    data       = np.load(npz_path)
-    labels     = data["labels"].astype(np.int64)
-    n_clusters = int(data["n_clusters"])
-    unique     = sorted(set(labels.tolist()))
-    palette    = generate_distinct_colors(n_clusters)
-    lbl_to_col: Dict[int, np.ndarray] = {}
-    ci = 0
-    for lbl in unique:
-        if lbl == -1:
-            lbl_to_col[lbl] = np.array([0.25, 0.25, 0.25])
-        else:
-            lbl_to_col[lbl] = palette[ci]; ci += 1
-    return labels, n_clusters, lbl_to_col
-
-
-# ---------------------------------------------------------------------------
-# Gripper creation
-# ---------------------------------------------------------------------------
-
-def create_gripper_mesh(
-    position: np.ndarray, direction: np.ndarray
-) -> o3d.geometry.TriangleMesh:
+def _branch_axes(direction: np.ndarray):
+    """Return an orthonormal frame (x_axis, y_axis, z_axis) where z points along *direction*."""
     dir_norm = np.linalg.norm(direction)
     z_axis   = direction / dir_norm if dir_norm > 1e-6 else np.array([0.0, 0.0, 1.0])
-    x_axis   = np.array([1.0, 0.0, 0.0]) if abs(z_axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    x_axis  -= np.dot(x_axis, z_axis) * z_axis
+    helper   = np.array([1.0, 0.0, 0.0]) if abs(z_axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    x_axis   = helper - np.dot(helper, z_axis) * z_axis
     x_axis  /= np.linalg.norm(x_axis)
     y_axis   = np.cross(z_axis, x_axis)
-    R        = np.column_stack((x_axis, y_axis, z_axis))
+    return x_axis, y_axis, z_axis
 
-    base    = o3d.geometry.TriangleMesh.create_box(width=0.08, height=0.02, depth=0.02)
-    base.translate([-0.04, -0.01, -0.02]); base.paint_uniform_color([0.8, 0.2, 0.2])
-    f1      = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
-    f1.translate([-0.04, -0.01, 0.0]);   f1.paint_uniform_color([0.2, 0.2, 0.8])
-    f2      = o3d.geometry.TriangleMesh.create_box(width=0.01, height=0.02, depth=0.06)
-    f2.translate([0.03,  -0.01, 0.0]);   f2.paint_uniform_color([0.2, 0.2, 0.8])
 
-    gripper = base + f1 + f2
-    gripper.rotate(R, center=(0, 0, 0))
-    gripper.translate(position)
-    return gripper
+def create_cuboid_mesh(
+    position: np.ndarray, direction: np.ndarray, height: float = CUBOID_HEIGHT
+) -> o3d.geometry.TriangleMesh:
+    """
+    Create a flat cuboid (cut-plane indicator) at *position* oriented along *direction*.
+    The cuboid is CUBOID_SIDE x CUBOID_SIDE in cross-section and *height* along the branch.
+    """
+    x_axis, y_axis, z_axis = _branch_axes(direction)
+    R = np.column_stack((x_axis, y_axis, z_axis))
+
+    s, h = CUBOID_SIDE, height
+    box  = o3d.geometry.TriangleMesh.create_box(width=s, height=s, depth=h)
+    # Centre the box at origin before rotating
+    box.translate([-s / 2, -s / 2, -h / 2])
+    box.paint_uniform_color([0.90, 0.30, 0.10])   # vivid orange-red
+    box.compute_vertex_normals()
+    box.rotate(R, center=(0, 0, 0))
+    box.translate(position)
+    return box
+
+
+def points_inside_cuboid(
+    points: np.ndarray,
+    center: np.ndarray,
+    R: np.ndarray,          # 3x3 rotation matrix: columns = x, y, z axes of cuboid
+    side: float = CUBOID_SIDE,
+    height: float = CUBOID_HEIGHT,
+) -> np.ndarray:
+    """
+    Boolean mask — True for every point strictly inside the oriented cuboid.
+    Projects each point into the cuboid's local frame and checks half-extents.
+    """
+    rel        = points - center            # (N, 3)
+    local      = rel @ R                    # project into cuboid frame
+    inside     = (
+        (np.abs(local[:, 0]) <= side   / 2) &
+        (np.abs(local[:, 1]) <= side   / 2) &
+        (np.abs(local[:, 2]) <= height / 2)
+    )
+    return inside
 
 
 # ---------------------------------------------------------------------------
-# Gripper review (first-person flight-sim view)
+# On-the-fly clustering
 # ---------------------------------------------------------------------------
 
-def review_gripper(
+def cluster_from_seed(
+    points: np.ndarray,
+    seed_idx: int,
+    exclude_mask: np.ndarray,
+    eps: float = DBSCAN_EPS,
+    min_samples: int = DBSCAN_MIN_SAMPLES,
+) -> Optional[np.ndarray]:
+    """
+    Run DBSCAN on *points* excluding *exclude_mask* positions, then return the
+    array of **original** point indices that belong to the same cluster as *seed_idx*.
+    Returns None if the seed point is classified as noise (-1) or excluded.
+
+    Parameters
+    ----------
+    points       : (N, 3) array of all point coordinates
+    seed_idx     : index into *points* that seeds the target cluster
+    exclude_mask : boolean array of length N — True = skip this point
+    """
+    if exclude_mask[seed_idx]:
+        return None
+
+    # Indices of the kept (non-excluded) points
+    kept_indices = np.where(~exclude_mask)[0]          # shape (M,)
+    kept_points  = points[kept_indices]                # shape (M, 3)
+
+    db     = DBSCAN(eps=eps, min_samples=min_samples, n_jobs=-1).fit(kept_points)
+    labels = db.labels_                                # shape (M,)
+
+    # Which kept-index corresponds to our seed?
+    seed_kept_pos = np.searchsorted(kept_indices, seed_idx)
+    if seed_kept_pos >= len(kept_indices) or kept_indices[seed_kept_pos] != seed_idx:
+        return None   # seed somehow not in kept set
+
+    seed_label = labels[seed_kept_pos]
+    if seed_label == -1:
+        return None   # seed is noise
+
+    # Original indices of all points in the same cluster
+    cluster_orig_indices = kept_indices[labels == seed_label]
+    return cluster_orig_indices
+
+
+# ---------------------------------------------------------------------------
+# Cuboid review (first-person flight-sim view)
+# ---------------------------------------------------------------------------
+
+def review_cuboid(
     pcd: o3d.geometry.PointCloud,
-    gripper_mesh: o3d.geometry.TriangleMesh,
+    cuboid_mesh: o3d.geometry.TriangleMesh,
     position: np.ndarray,
     direction: np.ndarray,
-) -> Tuple[bool, Optional[np.ndarray]]:
+) -> Tuple[str, np.ndarray, np.ndarray]:
     """
-    First-person flight-sim gripper review.
-    Returns (confirmed, 4x4_transform_matrix).
+    First-person flight-sim cuboid placement review.
+    Returns (action, final_center_xyz, rotation_matrix_3x3).
+    Action is one of: "confirm", "discard", "skip".
+
+    The rotation matrix columns are [x_axis, y_axis, z_axis] where z_axis
+    is the branch direction used for the cuboid orientation.
     """
-    confirmed = [True]
+    action = ["discard"]
 
-    dir_norm = np.linalg.norm(direction)
-    z_axis   = direction / dir_norm if dir_norm >= 1e-6 else np.array([0.0, 0.0, 1.0])
-    x_axis   = np.array([1.0, 0.0, 0.0]) if abs(z_axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    x_axis  -= np.dot(x_axis, z_axis) * z_axis
-    x_axis  /= np.linalg.norm(x_axis)
-    y_axis   = np.cross(z_axis, x_axis)
+    x_axis, y_axis, z_axis = _branch_axes(direction)
 
-    state = {"pos": position.copy(), "fwd": z_axis, "up": y_axis, "right": x_axis, "zoom": 0.05, "tracking": True}
-    
-    # Move gripper backwards from the exact pruning point initially
-    offset = -z_axis * 0.10
-    state["pos"] += offset
-    gripper_mesh.translate(offset, relative=True)
+    state = {
+        "pos":      position.copy(),
+        "fwd":      z_axis.copy(),
+        "up":       y_axis.copy(),
+        "right":    x_axis.copy(),
+        "zoom":     0.05,
+    }
 
-    def update_camera(vis, init=False):
-        if not init and not state["tracking"]:
+
+
+    def update_camera(vis, init=False, force=False):
+        if not init and not force:
             return
         vc = vis.get_view_control()
         if vc is not None:
-            lookat = state["pos"] + state["fwd"] * 0.1 + state["up"] * 0.08
-            front  = -state["fwd"] + state["up"] * 0.35
-            front /= np.linalg.norm(front)
-            vc.set_lookat(lookat); vc.set_front(front); vc.set_up(state["up"])
+            # Look exactly at the centre of the cut-plane
+            lookat = state["pos"]
+            # Position camera directly above the gripper, looking down
+            # so the thin cut-plane is viewed edge-on (as a line).
+            front  = state["up"]
+            vc.set_lookat(lookat)
+            vc.set_front(front)
+            # The top of the screen points forward along the branch
+            vc.set_up(state["fwd"])
             if init:
                 vc.set_zoom(state["zoom"])
 
-    def on_discard(vis): confirmed[0] = False; vis.close(); return False
-    def on_confirm(vis): confirmed[0] = True;  vis.close(); return False
-    def on_toggle_tracking(vis):
-        state["tracking"] = not state["tracking"]
-        if state["tracking"]:
-            update_camera(vis, init=False)
+    def on_discard(vis):
+        action[0] = "discard"
+        vis.close()
+        return False
+
+    def on_confirm(vis):
+        action[0] = "confirm"
+        vis.close()
+        return False
+
+    def on_skip(vis):
+        action[0] = "skip"
+        vis.close()
+        return False
+
+    def on_recenter_camera(vis):
+        update_camera(vis, force=True)
         return False
 
     def get_rot_cb(axis, sign):
         def cb(vis):
-            angle    = np.radians(5 * sign)
+            angle    = np.radians(3 * sign)
             rot_axis = [state["right"], state["up"], state["fwd"]][axis]
             R        = o3d.geometry.get_rotation_matrix_from_axis_angle(rot_axis * angle)
-            gripper_mesh.rotate(R, center=state["pos"])
-            vis.update_geometry(gripper_mesh)
+            cuboid_mesh.rotate(R, center=state["pos"])
+            vis.update_geometry(cuboid_mesh)
             state["fwd"]   = R @ state["fwd"]
             state["up"]    = R @ state["up"]
             state["right"] = R @ state["right"]
-            update_camera(vis); return False
+            update_camera(vis)
+            return False
         return cb
 
     def get_trans_cb(axis, sign):
         def cb(vis):
-            step  = 0.005 * sign
+            step  = 0.003 * sign
             delta = [state["right"], state["up"], state["fwd"]][axis] * step
             state["pos"] += delta
-            gripper_mesh.translate(delta, relative=True)
-            vis.update_geometry(gripper_mesh)
-            update_camera(vis); return False
+            cuboid_mesh.translate(delta, relative=True)
+            vis.update_geometry(cuboid_mesh)
+            update_camera(vis)
+            return False
         return cb
 
     vis = o3d.visualization.VisualizerWithKeyCallback()
     vis.create_window(
         window_name=(
-            "Review Gripper  |  'C': Confirm  'X': Discard  'T': Toggle Tracking  "
+            "Stage 2: Pilot Gripper  |  C: Confirm  X: Discard  B: Skip Cluster  T: Recenter Camera  "
             "|  W/S Pitch  A/D Yaw  Q/E Roll  |  Arrows Strafe  R/F Thrust"
         ),
         width=1280, height=720,
     )
     vis.add_geometry(pcd)
-    vis.add_geometry(gripper_mesh)
+    vis.add_geometry(cuboid_mesh)
 
-    # Orange "textured" sphere marks the original pruning point
+    # Sphere marker at original pruning point
     max_ext = pcd.get_axis_aligned_bounding_box().get_max_extent()
-    marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.005, resolution=30)
-    
-    # Texture by assigning slightly varying orange colors to vertices
-    vertices = np.asarray(marker.vertices)
-    colors = np.zeros_like(vertices)
-    colors[:, 0] = 1.0  # R
-    colors[:, 1] = 0.6 + np.random.uniform(-0.15, 0.15, len(vertices))  # G
-    colors[:, 2] = np.random.uniform(0.0, 0.1, len(vertices))  # B
-    marker.vertex_colors = o3d.utility.Vector3dVector(colors)
+    marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.006, resolution=30)
+    verts   = np.asarray(marker.vertices)
+    vcols   = np.zeros_like(verts)
+    vcols[:, 0] = 1.0
+    vcols[:, 1] = 0.6 + np.random.uniform(-0.1, 0.1, len(verts))
+    vcols[:, 2] = np.random.uniform(0.0, 0.08, len(verts))
+    marker.vertex_colors = o3d.utility.Vector3dVector(vcols)
     marker.compute_vertex_normals()
-    
     marker.translate(position)
     vis.add_geometry(marker)
 
-    # Dynamic zoom
-    pcd_ext     = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
-    grip_ext    = np.linalg.norm(gripper_mesh.get_axis_aligned_bounding_box().get_extent())
+    # Dynamic zoom based on cuboid vs cloud size
+    pcd_ext  = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
+    cub_ext  = np.linalg.norm(cuboid_mesh.get_axis_aligned_bounding_box().get_extent())
     if pcd_ext > 1e-6:
-        state["zoom"] = max(0.01, min((grip_ext / pcd_ext) * 2.5, 1.0))
+        state["zoom"] = max(0.01, min((cub_ext / pcd_ext) * 3.5, 1.0))
 
     update_camera(vis, init=True)
 
@@ -288,26 +321,77 @@ def review_gripper(
 
     vis.register_key_callback(ord('C'), on_confirm)
     vis.register_key_callback(ord('X'), on_discard)
-    vis.register_key_callback(ord('T'), on_toggle_tracking)
+    vis.register_key_callback(ord('B'), on_skip)
+    vis.register_key_callback(ord('T'), on_recenter_camera)
     vis.register_key_callback(ord('W'), get_rot_cb(0, -1))
     vis.register_key_callback(ord('S'), get_rot_cb(0,  1))
     vis.register_key_callback(ord('A'), get_rot_cb(1, -1))
     vis.register_key_callback(ord('D'), get_rot_cb(1,  1))
     vis.register_key_callback(ord('Q'), get_rot_cb(2,  1))
     vis.register_key_callback(ord('E'), get_rot_cb(2, -1))
-    vis.register_key_callback(265, get_trans_cb(1,  1))   # Up
-    vis.register_key_callback(264, get_trans_cb(1, -1))   # Down
-    vis.register_key_callback(263, get_trans_cb(0,  1))   # Left
-    vis.register_key_callback(262, get_trans_cb(0, -1))   # Right
+    vis.register_key_callback(265, get_trans_cb(1,  1))   # Up arrow
+    vis.register_key_callback(264, get_trans_cb(1, -1))   # Down arrow
+    vis.register_key_callback(263, get_trans_cb(0,  1))   # Left arrow
+    vis.register_key_callback(262, get_trans_cb(0, -1))   # Right arrow
     vis.register_key_callback(ord('R'), get_trans_cb(2,  1))
     vis.register_key_callback(ord('F'), get_trans_cb(2, -1))
 
-    vis.run(); vis.destroy_window()
+    vis.run()
+    vis.destroy_window()
 
-    T = np.eye(4)
-    T[:3, 0] = state["right"]; T[:3, 1] = state["up"]
-    T[:3, 2] = state["fwd"];   T[:3, 3] = state["pos"]
-    return confirmed[0], T
+    final_center = state["pos"].copy()
+    final_R      = np.column_stack((state["right"], state["up"], state["fwd"]))
+    return action[0], final_center, final_R
+
+
+def review_cluster(pcd: o3d.geometry.PointCloud, cluster_idxs: np.ndarray, seed_coord: np.ndarray) -> str:
+    """
+    Stage 3: Review cluster point cloud.
+    Returns "confirm", "reject" (if X pressed), or "abort" (if Q or window closed).
+    """
+    action = ["abort"]
+
+    def on_confirm(vis):
+        action[0] = "confirm"
+        vis.close()
+        return False
+
+    def on_discard(vis):
+        action[0] = "reject"
+        vis.close()
+        return False
+
+    display = copy.deepcopy(pcd)
+    colors = np.asarray(display.colors)
+    colors[cluster_idxs] = COLOR_ACTIVE
+    display.colors = o3d.utility.Vector3dVector(colors)
+
+    vis = o3d.visualization.VisualizerWithKeyCallback()
+    vis.create_window(
+        window_name="Stage 3: Review Cluster  |  C: Confirm & Save  X: Reject & Reposition Cuboid",
+        width=1280, height=720,
+    )
+    vis.add_geometry(display)
+    
+    vc = vis.get_view_control()
+    if vc:
+        vc.set_lookat(seed_coord)
+        vc.set_zoom(0.3)
+        vc.set_front([0.5, 0.5, 0.5])
+        vc.set_up([0.0, 1.0, 0.0])
+    
+    opt = vis.get_render_option()
+    if opt:
+        opt.point_size = 2.0
+        opt.background_color = np.array([0.05, 0.05, 0.05])
+
+    vis.register_key_callback(ord('C'), on_confirm)
+    vis.register_key_callback(ord('X'), on_discard)
+
+    vis.run()
+    vis.destroy_window()
+
+    return action[0]
 
 
 # ---------------------------------------------------------------------------
@@ -338,12 +422,11 @@ def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") 
 class ManageAnnotationsDialog(QDialog):
     """Dialog to review, delete individual, or delete all annotations for a file."""
 
-    def __init__(self, ply_name: str, annotations: list, lbl_to_col: dict, parent=None):
+    def __init__(self, ply_name: str, annotations: list, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Manage Annotations — {ply_name}")
         self.setMinimumSize(700, 400)
         self._annotations = list(annotations)  # local working copy
-        self._lbl_to_col = lbl_to_col
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -399,27 +482,16 @@ class ManageAnnotationsDialog(QDialog):
         for ann in self._annotations:
             pt   = ann.get("pruning_point", {})
             xyz  = pt.get("coordinates_xyz", [0, 0, 0])
-            cid  = ann.get("branch_cluster_id", "?")
             npts = ann.get("branch_point_count", "?")
             aid  = ann.get("annotation_id", "?")
             text = (
                 f"[{aid}]  Pruning @ ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})"
-                f"  |  Cluster {cid}  |  {npts:,} branch pts"
+                f"  |  {npts:,} branch pts" if isinstance(npts, int)
+                else f"[{aid}]  Pruning @ ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})"
+                f"  |  {npts} branch pts"
             )
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, aid)
-            
-            if cid in self._lbl_to_col:
-                col = self._lbl_to_col[cid]
-                qcolor = QColor(int(col[0]*255), int(col[1]*255), int(col[2]*255))
-                pixmap = QPixmap(16, 16)
-                pixmap.fill(qcolor)
-                painter = QPainter(pixmap)
-                painter.setPen(QColor(0, 0, 0))
-                painter.drawRect(0, 0, 15, 15)
-                painter.end()
-                item.setIcon(QIcon(pixmap))
-
             self._list.addItem(item)
 
     def _delete_selected(self):
@@ -453,36 +525,36 @@ class ManageAnnotationsDialog(QDialog):
         return self._annotations
 
 
+
 # ---------------------------------------------------------------------------
 # Main Window
 # ---------------------------------------------------------------------------
 
 class BranchAnnotationWindow(QMainWindow):
 
-    _ANNOTATED_GREY = np.array([0.38, 0.38, 0.38], dtype=np.float64)
-
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PointCloudBranchPruneAnnotator")
+        self.setWindowTitle("Annotator")
         self.setGeometry(100, 100, 860, 620)
 
         self._folder_path: str = ""
         self._ply_files:   List[str] = []          # just basenames
 
         # Per-file active state (populated when user selects a file)
-        self._active_ply_name:    str = ""
-        self._active_raw_pcd:     Optional[o3d.geometry.PointCloud] = None
-        self._active_coloured_pcd: Optional[o3d.geometry.PointCloud] = None
-        self._active_labels:      Optional[np.ndarray] = None
-        self._active_label_color: Dict[int, np.ndarray] = {}
-        self._active_n_clusters:  int = 0
+        self._active_ply_name: str = ""
+        self._active_raw_pcd:  Optional[o3d.geometry.PointCloud] = None
 
         # Folder-wide annotations (keyed by ply basename)
         self._folder_annotations: Dict[str, dict] = {}
 
         # Per-session annotation state for the active file
-        self._annotations:            list = []
-        self._annotated_cluster_ids:  Set[int] = set()
+        self._annotations:             list = []
+        # Set of original point *indices* belonging to already-annotated branches
+        self._annotated_point_indices: Set[int] = set()
+
+        # Dynamic clustering parameters (computed per-file)
+        self.dbscan_eps:    float = DBSCAN_EPS
+        self.cuboid_height: float = CUBOID_HEIGHT
 
         self._build_ui()
 
@@ -498,25 +570,25 @@ class BranchAnnotationWindow(QMainWindow):
         root.setContentsMargins(20, 20, 20, 20)
 
         # Title
-        title = QLabel("PointCloudBranchPruneAnnotator")
+        title = QLabel("Annotator")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet("color: #2ecc71;")
         root.addWidget(title)
 
         instructions = QLabel(
-            "Welcome to PointCloudBranchPruneAnnotator!\n\n"
-            "Stage 1: Point Cloud Setup & Picking\n"
-            "1. Select a folder containing PLY files (pre-cluster with clusterPly.py first).\n"
+            "Welcome to Annotator!\n\n"
+            "Stage 1: Point Picking\n"
+            "1. Select a folder containing PLY files.\n"
             "2. Select a PLY file from the list and click 'Annotate Selected File'.\n"
             "3. Use Shift + Left Click to pick exactly two points on the SAME branch:\n"
             "   • First point: The exact pruning location.\n"
-            "   • Second point: A hint point on the same target branch.\n"
-            "4. Press Q or Escape to generate the virtual gripper.\n\n"
-            "Stage 2: Gripper Piloting (First-Person View)\n"
-            "The camera is attached directly to the gripper. Pilot it into position:\n"
-            "• Orientation: W/S (Pitch Up/Down) | A/D (Yaw Left/Right) | Q/E (Roll CCW/CW)\n"
-            "• Translation: Arrow Keys (Strafe Up/Down/Left/Right) | R/F (Thrust Forward/Backward)\n"
-            "• Actions: Press C to confirm (save), X to discard, T to toggle camera tracking."
+            "   • Second point: A hint point on the same target branch (seeds the cluster).\n"
+            "4. Press Q or Escape \u2014 a cut-plane cuboid spawns at the pruning point.\n\n"
+            "Stage 2: Pilot Cuboid (First-Person View)\n"
+            "Pilot the cuboid to the cut plane: W/S (Pitch) | A/D (Yaw) | Q/E (Roll) | Arrows (Strafe) | R/F (Thrust)\n"
+            "• C = Confirm & cluster | X = Discard | B = Skip Cluster | T = Recenter Camera\n\n"
+            "Stage 3: Review Cluster\n"
+            "• C = Accept cluster & save | X = Reject cluster & reposition cuboid"
         )
         instructions.setWordWrap(True)
         instructions.setStyleSheet("color: #aaa; font-size: 10pt;")
@@ -541,9 +613,7 @@ class BranchAnnotationWindow(QMainWindow):
         list_grp    = QGroupBox("PLY Files")
         list_layout = QVBoxLayout(list_grp)
 
-        legend = QLabel("  ○ Ready   ✅ Annotated   ⚠️ Missing clusters (run clusterPly.py first)")
-        legend.setStyleSheet("color: #888; font-size: 9pt;")
-        list_layout.addWidget(legend)
+
 
         self._file_list = QListWidget()
         self._file_list.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -627,22 +697,24 @@ class BranchAnnotationWindow(QMainWindow):
         self._folder_path = folder
         self._lbl_folder.setText(folder)
 
-        # Load existing annotations file if present
-        ann_path = os.path.join(folder, ANNOTATIONS_FILE)
-        if os.path.isfile(ann_path):
-            try:
-                with open(ann_path) as fh:
-                    data = json.load(fh)
-                self._folder_annotations = data.get("files", {})
-            except Exception:
-                self._folder_annotations = {}
-        else:
-            self._folder_annotations = {}
+        self._folder_annotations = {}
 
         # Enumerate PLY files
         self._ply_files = sorted(
             f for f in os.listdir(folder) if f.lower().endswith(".ply")
         )
+
+        # Load existing per-file annotations if present
+        for ply_name in self._ply_files:
+            base_name, _ = os.path.splitext(ply_name)
+            ann_path = os.path.join(folder, f"{base_name}.json")
+            if os.path.isfile(ann_path):
+                try:
+                    with open(ann_path) as fh:
+                        data = json.load(fh)
+                    self._folder_annotations[ply_name] = data
+                except Exception as e:
+                    print(f"Error loading {ann_path}: {e}")
 
         self._refresh_file_list()
         self._lbl_status.setText(
@@ -651,34 +723,52 @@ class BranchAnnotationWindow(QMainWindow):
         self._btn_annotate.setEnabled(False)
         self._btn_manage.setEnabled(False)
 
+    def _make_file_row_widget(self, name: str, anns: list) -> "QWidget":
+        """Build a small widget used as the visual content for one PLY row."""
+        row = QWidget()
+        row.setStyleSheet("background: transparent;")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(8)
+
+        # Filename label
+        lbl_name = QLabel(name)
+        lbl_name.setStyleSheet("color: #e0e0e0; font-size: 11pt;")
+        layout.addWidget(lbl_name, stretch=1)
+
+        # Status badge
+        if anns:
+            badge_text  = f"✅  {len(anns)} annotation(s)"
+            badge_color = "#2ecc71"
+        else:
+            badge_text  = "○  Ready"
+            badge_color = "#888888"
+
+        lbl_status = QLabel(badge_text)
+        lbl_status.setStyleSheet(
+            f"color: {badge_color}; font-size: 9pt; "
+            "border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; "
+            "padding: 1px 6px;"
+        )
+        lbl_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        layout.addWidget(lbl_status)
+
+        return row
+
     def _refresh_file_list(self):
         self._file_list.clear()
         for name in self._ply_files:
-            npz  = os.path.join(self._folder_path, os.path.splitext(name)[0] + "_clusters.npz")
             anns = self._folder_annotations.get(name, {}).get("annotations", [])
+            tip  = STATUS_TIPS[STATUS_ANNOTATED if anns else STATUS_READY]
 
-            if not os.path.isfile(npz):
-                status = STATUS_NO_CLUSTERS
-            elif anns:
-                status = STATUS_ANNOTATED
-            else:
-                status = STATUS_READY
-
-            icon = STATUS_ICONS[status]
-            tip  = STATUS_TIPS[status]
-            n_anns = len(anns)
-            label  = f"  {icon}  {name}"
-            if status == STATUS_ANNOTATED:
-                label += f"   [{n_anns} annotation(s)]"
-
-            item = QListWidgetItem(label)
+            # Invisible item that carries the data and selection mechanics
+            item = QListWidgetItem()
             item.setData(Qt.UserRole, name)
             item.setToolTip(tip)
-            if status == STATUS_NO_CLUSTERS:
-                item.setForeground(QColor("#e67e22"))
-            elif status == STATUS_ANNOTATED:
-                item.setForeground(QColor("#2ecc71"))
+            # Give the item enough height for the custom widget
+            item.setSizeHint(QSize(0, 36))
             self._file_list.addItem(item)
+            self._file_list.setItemWidget(item, self._make_file_row_widget(name, anns))
 
     def _on_file_selection_changed(self):
         items = self._file_list.selectedItems()
@@ -687,11 +777,9 @@ class BranchAnnotationWindow(QMainWindow):
             self._btn_manage.setEnabled(False)
             return
         name = items[0].data(Qt.UserRole)
-        npz  = os.path.join(self._folder_path, os.path.splitext(name)[0] + "_clusters.npz")
         anns = self._folder_annotations.get(name, {}).get("annotations", [])
-
-        has_clusters = os.path.isfile(npz)
-        self._btn_annotate.setEnabled(has_clusters)
+        # Any PLY file can be annotated — no .npz prerequisite
+        self._btn_annotate.setEnabled(True)
         self._btn_manage.setEnabled(bool(anns))
 
     # ------------------------------------------------------------------
@@ -699,7 +787,7 @@ class BranchAnnotationWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _load_active_file(self, ply_name: str) -> bool:
-        """Load PLY + clusters for the selected file. Returns False on failure."""
+        """Load PLY for the selected file. Returns False on failure."""
         ply_path = os.path.join(self._folder_path, ply_name)
         self._lbl_status.setText(f"Loading {ply_name} …")
         QApplication.processEvents()
@@ -707,39 +795,37 @@ class BranchAnnotationWindow(QMainWindow):
         try:
             pcd = o3d.io.read_point_cloud(ply_path)
         except Exception as exc:
-            QMessageBox.critical(self, "Load Error", str(exc)); return False
+            QMessageBox.critical(self, "Load Error", str(exc))
+            return False
 
         if len(pcd.points) == 0:
-            QMessageBox.warning(self, "Empty File", f"{ply_name} contains no points."); return False
+            QMessageBox.warning(self, "Empty File", f"{ply_name} contains no points.")
+            return False
 
-        result = load_clusters(ply_path)
-        if result is None:
-            QMessageBox.warning(
-                self, "No Cluster Data",
-                f"Cluster file not found for {ply_name}.\n\n"
-                "Please run clusterPly.py on this folder first:\n\n"
-                f"    uv run clusterPly.py \"{self._folder_path}\""
-            ); return False
+        # Calculate average point distance to set dynamic sizing
+        distances = pcd.compute_nearest_neighbor_distance()
+        if len(distances) > 0:
+            avg_dist = np.mean(distances)
+            self.dbscan_eps = float(avg_dist * 2.5)
+            self.cuboid_height = float(avg_dist * 1.5)
+        else:
+            self.dbscan_eps = DBSCAN_EPS
+            self.cuboid_height = CUBOID_HEIGHT
 
-        labels, n_clusters, lbl_color = result
-        coloured = apply_labels_to_pcd(pcd, labels, lbl_color)
-
-        self._active_ply_name     = ply_name
-        self._active_raw_pcd      = pcd
-        self._active_coloured_pcd = coloured
-        self._active_labels       = labels
-        self._active_label_color  = lbl_color
-        self._active_n_clusters   = n_clusters
+        self._active_ply_name = ply_name
+        self._active_raw_pcd  = pcd
 
         # Restore existing annotations for this file
         file_data = self._folder_annotations.get(ply_name, {})
-        self._annotations           = list(file_data.get("annotations", []))
-        self._annotated_cluster_ids = {
-            a.get("branch_cluster_id") for a in self._annotations
-        }
+        self._annotations = list(file_data.get("annotations", []))
+        # Rebuild the set of already-annotated point indices from stored data
+        self._annotated_point_indices = set()
+        for ann in self._annotations:
+            for idx in ann.get("branch_point_indices", []):
+                self._annotated_point_indices.add(int(idx))
 
         self._lbl_status.setText(
-            f"Loaded {ply_name}  ({len(pcd.points):,} pts,  {n_clusters} clusters). "
+            f"Loaded {ply_name}  ({len(pcd.points):,} pts). "
             f"Existing annotations: {len(self._annotations)}."
         )
         return True
@@ -748,28 +834,25 @@ class BranchAnnotationWindow(QMainWindow):
     # Annotation save
     # ------------------------------------------------------------------
 
-    def _save_folder_annotations(self):
-        """Write folder-wide annotations.json."""
-        ann_path = os.path.join(self._folder_path, ANNOTATIONS_FILE)
+    def _save_active_file_annotations(self):
+        """Write active file annotations to a per-file JSON."""
+        base_name, _ = os.path.splitext(self._active_ply_name)
+        ann_path = os.path.join(self._folder_path, f"{base_name}.json")
 
-        # Merge current file's annotations back into the folder dict
-        self._folder_annotations[self._active_ply_name] = {
-            "n_clusters":         self._active_n_clusters,
-            "dbscan_eps":         DBSCAN_EPS,
+        file_data = {
+            "dbscan_eps":         self.dbscan_eps,
             "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
+            "cuboid_height":      self.cuboid_height,
+            "cuboid_side":        CUBOID_SIDE,
             "annotations":        self._annotations,
         }
 
+        # Keep folder memory updated for UI badges
+        self._folder_annotations[self._active_ply_name] = file_data
+
         with open(ann_path, "w") as fh:
-            json.dump(
-                {
-                    "folder": self._folder_path,
-                    "dbscan_eps":         DBSCAN_EPS,
-                    "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
-                    "files": self._folder_annotations,
-                },
-                fh, indent=2,
-            )
+            json.dump(file_data, fh, indent=2)
+            
         return ann_path
 
     # ------------------------------------------------------------------
@@ -777,12 +860,18 @@ class BranchAnnotationWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _build_display_pcd(self) -> o3d.geometry.PointCloud:
-        display = copy.deepcopy(self._active_coloured_pcd)
-        if self._annotated_cluster_ids:
-            colors = np.asarray(display.colors).copy()
-            for cid in self._annotated_cluster_ids:
-                colors[self._active_labels == cid] = self._ANNOTATED_GREY
-            display.colors = o3d.utility.Vector3dVector(colors)
+        """Return a copy of the raw PCD coloured for display.
+
+        - All points: COLOR_TREE (single uniform green)
+        - Points belonging to previously annotated branches: COLOR_PAST_BRANCH (teal)
+        """
+        pts = np.asarray(self._active_raw_pcd.points)
+        colors = np.tile(COLOR_TREE, (len(pts), 1))
+        if self._annotated_point_indices:
+            idx_arr = np.fromiter(self._annotated_point_indices, dtype=np.int64)
+            colors[idx_arr] = COLOR_PAST_BRANCH
+        display = copy.deepcopy(self._active_raw_pcd)
+        display.colors = o3d.utility.Vector3dVector(colors)
         return display
 
     def _start_annotation(self):
@@ -797,23 +886,23 @@ class BranchAnnotationWindow(QMainWindow):
         self._btn_annotate.setEnabled(False)
         self._btn_manage.setEnabled(False)
 
-        all_points = np.asarray(self._active_coloured_pcd.points)
+        all_points = np.asarray(self._active_raw_pcd.points)   # (N, 3) float64
         round_num  = len(self._annotations)
 
         while True:
             round_num_display = round_num + 1
-            n_done  = len(self._annotations)
-            n_grey  = len(self._annotated_cluster_ids)
+            n_done = len(self._annotations)
 
+            # ------ Stage 1: point picking --------------------------------
             win_title = (
                 f"[{ply_name}]  Round {round_num_display}  |  "
-                f"{n_done} annotation(s) saved  |  {n_grey} cluster(s) greyed out  |  "
-                "Shift+Click: 1st=pruning pt, 2nd=branch pt  |  Q=generate gripper"
+                f"{n_done} annotation(s) saved  |  "
+                "Shift+Click: 1st=pruning pt, 2nd=branch seed  |  Q=generate cuboid"
             )
             self._lbl_status.setText(
-                f"[Round {round_num_display}]  Shift+Click the PRUNING POINT first, "
-                "then any point on the SAME BRANCH. "
-                "Press Q to review gripper. Pick 0 points + Q to finish."
+                f"[Round {round_num_display}]  Shift+Click the PRUNING POINT (1st), "
+                "then a point on the SAME BRANCH (2nd). "
+                "Press Q to place the cuboid. Pick 0 points + Q to finish."
             )
             QApplication.processEvents()
 
@@ -823,9 +912,9 @@ class BranchAnnotationWindow(QMainWindow):
 
             if n_picked == 0:
                 self._lbl_status.setText(
-                    f"Annotation session ended. {len(self._annotations)} pair(s) saved in total."
+                    f"Annotation session ended. {len(self._annotations)} annotation(s) saved."
                 )
-                print(f"\n[Annotation] Session ended. {len(self._annotations)} pair(s) saved.")
+                print(f"\n[Annotation] Session ended. {len(self._annotations)} saved.")
                 break
 
             if n_picked == 1:
@@ -833,10 +922,11 @@ class BranchAnnotationWindow(QMainWindow):
                     self, "Only 1 Point Picked",
                     "You picked only 1 point, but exactly 2 are required:\n\n"
                     "  1st  →  pruning point\n"
-                    "  2nd  →  any point on the SAME branch\n\n"
+                    "  2nd  →  any point on the SAME branch (cluster seed)\n\n"
                     "Tip: to end the session, press Q without picking anything.\n\n"
                     "The viewer will reopen — please try again."
-                ); continue
+                )
+                continue
 
             if n_picked > 2:
                 QMessageBox.warning(
@@ -844,82 +934,177 @@ class BranchAnnotationWindow(QMainWindow):
                     f"You picked {n_picked} points, but exactly 2 are required.\n\n"
                     "Tip: use Shift + Right Click to undo a pick.\n\n"
                     "The viewer will reopen — please try again."
-                ); continue
-
-            pruning_idx = int(picked[0])
-            hint_idx    = int(picked[1])
-            pruning_coord = all_points[pruning_idx].tolist()
-            hint_coord    = all_points[hint_idx].tolist()
-            cluster_id    = int(self._active_labels[hint_idx])
-
-            if cluster_id == -1:
-                QMessageBox.warning(
-                    self, "Hint Point is Noise",
-                    "Your branch hint point (2nd pick) is in the noise region (dark grey).\n\n"
-                    "Please pick a point on a coloured branch.\n\n"
-                    "The viewer will reopen — please try again."
-                ); continue
-
-            pruning_cluster_id = int(self._active_labels[pruning_idx])
-            if pruning_cluster_id != cluster_id:
-                QMessageBox.warning(
-                    self, "Cluster Mismatch",
-                    "The pruning point (1st pick) and the branch hint (2nd pick) "
-                    "do not belong to the same branch/cluster.\n\n"
-                    "Please pick both points on the exact same coloured branch.\n\n"
-                    "The viewer will reopen — please try again."
-                ); continue
-
-            direction    = np.array(hint_coord) - np.array(pruning_coord)
-            gripper_mesh = create_gripper_mesh(np.array(pruning_coord), direction)
-
-            self._lbl_status.setText(
-                f"[Round {round_num_display}]  Review Gripper. "
-                "W/S Pitch | A/D Yaw | Q/E Roll | Arrows Strafe | R/F Thrust. "
-                "C = Confirm, X = Discard."
-            )
-            QApplication.processEvents()
-
-            confirmed, transform = review_gripper(
-                display_pcd, gripper_mesh, np.array(pruning_coord), direction
-            )
-
-            if not confirmed:
-                self._lbl_status.setText(
-                    f"[Round {round_num_display}]  Gripper discarded. Please pick points again."
                 )
-                QApplication.processEvents()
                 continue
 
-            # Gather branch cluster points
-            cluster_mask    = self._active_labels == cluster_id
-            cluster_indices = np.where(cluster_mask)[0]
+            pruning_idx   = int(picked[0])
+            seed_idx      = int(picked[1])
 
-            round_num += 1
-            ann_entry = {
-                "annotation_id":     round_num,
-                "pruning_point":     {"point_index": pruning_idx, "coordinates_xyz": pruning_coord},
-                "gripper_transform": transform.tolist(),
-                "branch_cluster_id": cluster_id,
-                "branch_point_count": int(len(cluster_indices)),
-            }
-            self._annotations.append(ann_entry)
-            self._annotated_cluster_ids.add(cluster_id)
+            if pruning_idx in self._annotated_point_indices or seed_idx in self._annotated_point_indices:
+                QMessageBox.warning(
+                    self, "Point Already Annotated",
+                    "One or both of the points you picked belong to an already annotated branch (teal colour).\n\n"
+                    "Please pick points on a fresh (green) branch.\n\n"
+                    "The viewer will reopen."
+                )
+                continue
 
-            out_path = self._save_folder_annotations()
+            pruning_coord = all_points[pruning_idx].tolist()
+            seed_coord    = all_points[seed_idx].tolist()
+            direction     = np.array(seed_coord) - np.array(pruning_coord)
 
-            msg = (
-                f"✔  [{round_num}]  Pruning @ "
-                f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
-                f"Cluster {cluster_id}  ({len(cluster_indices):,} pts)  →  saved."
-            )
-            self._lbl_result.setText(msg)
-            QApplication.processEvents()
-            print(
-                f"[Annotation {round_num}] "
-                f"Pruning idx={pruning_idx}  Cluster={cluster_id}  "
-                f"({len(cluster_indices):,} pts)  → {out_path}"
-            )
+            if np.linalg.norm(direction) < 1e-9:
+                QMessageBox.warning(
+                    self, "Points Too Close",
+                    "The two picked points are in the same position.\n\n"
+                    "Please pick two distinct points.\n\nThe viewer will reopen."
+                )
+                continue
+
+            # ------ Stage 2 & 3 Loop -------------------------------------
+            while True:
+                cuboid_mesh = create_cuboid_mesh(np.array(pruning_coord), direction, height=self.cuboid_height)
+
+                self._lbl_status.setText(
+                    f"[Round {round_num_display}]  Stage 2: Place cuboid. "
+                    "C = Confirm, X = Discard, B = Skip Cluster."
+                )
+                QApplication.processEvents()
+
+                action, cub_center, cub_R = review_cuboid(
+                    display_pcd, cuboid_mesh, np.array(pruning_coord), direction
+                )
+
+                if action == "discard":
+                    self._lbl_status.setText(
+                        f"[Round {round_num_display}]  Cuboid discarded. Please pick points again."
+                    )
+                    QApplication.processEvents()
+                    break
+
+                if action == "skip":
+                    round_num += 1
+                    
+                    T_matrix = np.eye(4)
+                    T_matrix[:3, :3] = cub_R
+                    T_matrix[:3, 3] = cub_center
+
+                    ann_entry = {
+                        "annotation_id":       round_num,
+                        "pruning_point_index": pruning_idx,
+                        "transformation_matrix": T_matrix.tolist(),
+                        "branch_point_count":  0,
+                        "branch_point_indices": [],
+                    }
+                    self._annotations.append(ann_entry)
+                    out_path = self._save_active_file_annotations()
+
+                    msg = (
+                        f"✔  [{round_num}]  Pruning @ "
+                        f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
+                        f"Cluster skipped  →  saved."
+                    )
+                    self._lbl_result.setText(msg)
+                    QApplication.processEvents()
+                    print(
+                        f"[Annotation {round_num}] "
+                        f"Pruning idx={pruning_idx}  Branch pts=0 (skipped)  "
+                        f"→ {out_path}"
+                    )
+                    break
+
+                # action == "confirm"
+                # ------ Clustering after confirmation -----------------------
+                self._lbl_status.setText(
+                    f"[Round {round_num_display}]  Running DBSCAN clustering…"
+                )
+                QApplication.processEvents()
+
+                inside_mask = points_inside_cuboid(all_points, cub_center, cub_R, height=self.cuboid_height)
+                
+                # Exclude the entire half-space opposite to the seed point
+                normal_vec = cub_R[:, 2] # The Z-axis of the cuboid is the cut-plane normal
+                seed_vec = np.array(seed_coord) - cub_center
+                seed_sign = np.sign(np.dot(seed_vec, normal_vec))
+                if seed_sign == 0:
+                    seed_sign = 1.0
+                
+                points_vec = all_points - cub_center
+                points_sign = np.sign(np.dot(points_vec, normal_vec))
+                
+                # Mask points that are strictly on the wrong side of the plane
+                wrong_half_mask = (points_sign != seed_sign) & (points_sign != 0)
+                combined_mask = inside_mask | wrong_half_mask
+
+                cluster_idxs = cluster_from_seed(
+                    all_points, seed_idx, exclude_mask=combined_mask, eps=self.dbscan_eps
+                )
+
+                if cluster_idxs is None:
+                    QMessageBox.warning(
+                        self, "Clustering Failed",
+                        "The seed point (2nd pick) ended up as a DBSCAN noise point after the "
+                        "cuboid cut, or is inside the cuboid.\n\n"
+                        "Try repositioning the cuboid so it doesn't exclude the seed point, "
+                        "or pick a different seed point closer to the branch centre.\n\n"
+                        "The viewer will reopen."
+                    )
+                    continue
+
+                # ------ Stage 3: Cluster Review ------------------------------
+                self._lbl_status.setText(
+                    f"[Round {round_num_display}]  Stage 3: Review cluster. C = Confirm, X = Reject."
+                )
+                QApplication.processEvents()
+
+                cluster_action = review_cluster(display_pcd, cluster_idxs, np.array(seed_coord))
+                
+                if cluster_action == "reject":
+                    self._lbl_status.setText(
+                        f"[Round {round_num_display}]  Cluster rejected. Reposition cuboid."
+                    )
+                    QApplication.processEvents()
+                    continue
+                elif cluster_action == "abort":
+                    self._lbl_status.setText(
+                        f"[Round {round_num_display}]  Annotation aborted. Returning to picking."
+                    )
+                    QApplication.processEvents()
+                    break
+
+                round_num += 1
+                
+                T_matrix = np.eye(4)
+                T_matrix[:3, :3] = cub_R
+                T_matrix[:3, 3] = cub_center
+
+                ann_entry = {
+                    "annotation_id":       round_num,
+                    "pruning_point_index": pruning_idx,
+                    "transformation_matrix": T_matrix.tolist(),
+                    "branch_point_count":  int(len(cluster_idxs)),
+                    "branch_point_indices": cluster_idxs.tolist(),
+                }
+                self._annotations.append(ann_entry)
+
+                for i in cluster_idxs:
+                    self._annotated_point_indices.add(int(i))
+
+                out_path = self._save_active_file_annotations()
+
+                msg = (
+                    f"✔  [{round_num}]  Pruning @ "
+                    f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
+                    f"{len(cluster_idxs):,} branch pts detected  →  saved."
+                )
+                self._lbl_result.setText(msg)
+                QApplication.processEvents()
+                print(
+                    f"[Annotation {round_num}] "
+                    f"Pruning idx={pruning_idx}  Branch pts={len(cluster_idxs):,}  "
+                    f"→ {out_path}"
+                )
+                break
 
         self._btn_annotate.setEnabled(True)
         self._refresh_file_list()
@@ -933,41 +1118,31 @@ class BranchAnnotationWindow(QMainWindow):
         items = self._file_list.selectedItems()
         if not items:
             return
-        ply_name = items[0].data(Qt.UserRole)
+        ply_name  = items[0].data(Qt.UserRole)
         file_data = self._folder_annotations.get(ply_name, {})
         anns      = list(file_data.get("annotations", []))
 
-        ply_path = os.path.join(self._folder_path, ply_name)
-        result = load_clusters(ply_path)
-        lbl_to_col = {}
-        if result is not None:
-            _, _, lbl_to_col = result
-
-        dlg = ManageAnnotationsDialog(ply_name, anns, lbl_to_col, parent=self)
+        dlg = ManageAnnotationsDialog(ply_name, anns, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             remaining = dlg.get_remaining_annotations()
             # Re-number
             for i, a in enumerate(remaining, start=1):
                 a["annotation_id"] = i
 
+            base_name, _ = os.path.splitext(ply_name)
+            ann_path = os.path.join(self._folder_path, f"{base_name}.json")
+
             if remaining:
                 self._folder_annotations[ply_name] = dict(file_data, annotations=remaining)
+                # Save updated file
+                with open(ann_path, "w") as fh:
+                    json.dump(self._folder_annotations[ply_name], fh, indent=2)
             else:
                 # No annotations left → remove the key entirely so status shows ○ Ready
                 self._folder_annotations.pop(ply_name, None)
-
-            # Save immediately
-            ann_path = os.path.join(self._folder_path, ANNOTATIONS_FILE)
-            with open(ann_path, "w") as fh:
-                json.dump(
-                    {
-                        "folder": self._folder_path,
-                        "dbscan_eps":         DBSCAN_EPS,
-                        "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
-                        "files": self._folder_annotations,
-                    },
-                    fh, indent=2,
-                )
+                # Delete the JSON file if it exists
+                if os.path.exists(ann_path):
+                    os.remove(ann_path)
 
             n_remaining = len(remaining)
             n_removed   = len(anns) - n_remaining
@@ -998,7 +1173,7 @@ class BranchAnnotationWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("PointCloudBranchPruneAnnotator")
+    app.setApplicationName("Annotator")
 
     win = BranchAnnotationWindow()
 
