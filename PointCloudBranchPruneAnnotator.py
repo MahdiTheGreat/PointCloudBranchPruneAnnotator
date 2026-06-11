@@ -1,5 +1,5 @@
 """
-Branch Detection and Annotation Tool
+PointCloudBranchPruneAnnotator
 =====================================
 Folder-based annotation workflow:
   1. Select a folder containing PLY point cloud files.
@@ -46,7 +46,7 @@ import open3d as o3d
 from sklearn.cluster import DBSCAN
 
 from PyQt5.QtCore    import Qt
-from PyQt5.QtGui     import QFont, QCloseEvent, QColor
+from PyQt5.QtGui     import QFont, QCloseEvent, QColor, QPixmap, QPainter, QIcon
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
@@ -86,8 +86,10 @@ STATUS_TIPS = {
 def generate_distinct_colors(n: int) -> np.ndarray:
     """Return (n, 3) array of visually distinct RGB colours in [0, 1]."""
     colors = []
+    golden_ratio_conjugate = 0.618033988749895
+    hue = 0.1  # Starting hue
     for i in range(n):
-        hue    = i / max(n, 1)
+        hue = (hue + golden_ratio_conjugate) % 1.0
         h      = hue * 6.0
         sector = int(h)
         f      = h - sector
@@ -314,11 +316,12 @@ def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") 
 class ManageAnnotationsDialog(QDialog):
     """Dialog to review, delete individual, or delete all annotations for a file."""
 
-    def __init__(self, ply_name: str, annotations: list, parent=None):
+    def __init__(self, ply_name: str, annotations: list, lbl_to_col: dict, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Manage Annotations — {ply_name}")
         self.setMinimumSize(700, 400)
         self._annotations = list(annotations)  # local working copy
+        self._lbl_to_col = lbl_to_col
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -383,6 +386,18 @@ class ManageAnnotationsDialog(QDialog):
             )
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, aid)
+            
+            if cid in self._lbl_to_col:
+                col = self._lbl_to_col[cid]
+                qcolor = QColor(int(col[0]*255), int(col[1]*255), int(col[2]*255))
+                pixmap = QPixmap(16, 16)
+                pixmap.fill(qcolor)
+                painter = QPainter(pixmap)
+                painter.setPen(QColor(0, 0, 0))
+                painter.drawRect(0, 0, 15, 15)
+                painter.end()
+                item.setIcon(QIcon(pixmap))
+
             self._list.addItem(item)
 
     def _delete_selected(self):
@@ -426,7 +441,7 @@ class BranchAnnotationWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Branch Detection & Annotation Tool")
+        self.setWindowTitle("PointCloudBranchPruneAnnotator")
         self.setGeometry(100, 100, 860, 620)
 
         self._folder_path: str = ""
@@ -461,13 +476,13 @@ class BranchAnnotationWindow(QMainWindow):
         root.setContentsMargins(20, 20, 20, 20)
 
         # Title
-        title = QLabel("Branch Detection & Annotation Tool")
+        title = QLabel("PointCloudBranchPruneAnnotator")
         title.setFont(QFont("Segoe UI", 18, QFont.Bold))
         title.setStyleSheet("color: #2ecc71;")
         root.addWidget(title)
 
         instructions = QLabel(
-            "Welcome to the Branch Detection & Annotation Tool!\n\n"
+            "Welcome to PointCloudBranchPruneAnnotator!\n\n"
             "Stage 1: Point Cloud Setup & Picking\n"
             "1. Select a folder containing PLY files (pre-cluster with clusterPly.py first).\n"
             "2. Select a PLY file from the list and click 'Annotate Selected File'.\n"
@@ -900,7 +915,13 @@ class BranchAnnotationWindow(QMainWindow):
         file_data = self._folder_annotations.get(ply_name, {})
         anns      = list(file_data.get("annotations", []))
 
-        dlg = ManageAnnotationsDialog(ply_name, anns, parent=self)
+        ply_path = os.path.join(self._folder_path, ply_name)
+        result = load_clusters(ply_path)
+        lbl_to_col = {}
+        if result is not None:
+            _, _, lbl_to_col = result
+
+        dlg = ManageAnnotationsDialog(ply_name, anns, lbl_to_col, parent=self)
         if dlg.exec_() == QDialog.Accepted:
             remaining = dlg.get_remaining_annotations()
             # Re-number
@@ -955,7 +976,7 @@ class BranchAnnotationWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Branch Clustering & Annotation Tool")
+    app.setApplicationName("PointCloudBranchPruneAnnotator")
 
     win = BranchAnnotationWindow()
 

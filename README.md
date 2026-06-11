@@ -1,4 +1,4 @@
-# Branch Clustering & Annotation Tool
+# PointCloudBranchPruneAnnotator
 
 ## Overview
 This application is a two-script toolkit designed to annotate 3D point clouds of trees for robotic pruning tasks. It processes `.ply` files by clustering individual branches using the DBSCAN algorithm and allows users to interactively annotate pruning points per branch using a first-person 3D gripper simulator.
@@ -12,7 +12,7 @@ It is a modified, modernized version of the original annotation tool from the pa
 ### 1. `clusterPly.py` — Batch Clustering (run first)
 This standalone CLI script scans a folder, runs DBSCAN on every `.ply` file it finds, and saves the resulting cluster labels as a companion `.npz` file alongside each PLY. This pre-computation step means the main app never needs to wait for clustering.
 
-### 2. `branchClusteringApp.py` — Interactive Annotation App
+### 2. `PointCloudBranchPruneAnnotator.py` — Interactive Annotation App
 The main GUI application. Select a dataset folder, pick which PLY files to annotate, pilot a virtual gripper to confirm pruning poses, and save structured annotations to a shared JSON file. Supports viewing, editing, and deleting annotations per file.
 
 ---
@@ -68,7 +68,7 @@ uv run clusterPly.py /path/to/single_file.ply
 ### Step 2: Run the Annotation App
 
 ```bash
-uv run branchClusteringApp.py [optional_folder_path]
+uv run PointCloudBranchPruneAnnotator.py [optional_folder_path]
 ```
 
 If a folder path is provided as a command-line argument it is loaded immediately on startup.
