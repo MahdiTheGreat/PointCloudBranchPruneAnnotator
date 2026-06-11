@@ -1,11 +1,19 @@
-# Use an official Python 3.12 slim image
+# ── PointCloudBranchPruneAnnotator ──────────────────────────────────────────
+# GUI desktop application (PyQt5 + Open3D) running inside Docker with X11.
+# Build:  docker build -t branch-clustering-app .
+# Run:    ./run_docker.sh
+# ─────────────────────────────────────────────────────────────────────────────
+
 FROM python:3.12-slim
 
-# Set environment variables to prevent Python from writing pyc files and to keep stdin/stdout unbuffered
+# Prevent .pyc files and force stdout/stderr to be unbuffered
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-# Install system dependencies required for PyQt5 and Open3D GUI
+# ── System dependencies ──────────────────────────────────────────────────────
+# libgl1, libglib2.0-0 → OpenCV / Open3D rendering
+# libxcb-* → Qt5 xcb platform plugin
+# libgomp1 → Open3D OpenMP runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
@@ -33,24 +41,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install uv for fast dependency resolution
+# ── uv (fast Python package manager) ────────────────────────────────────────
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH="/root/.local/bin:${PATH}"
 
-# Set the working directory
+# ── Python dependencies (cached layer) ──────────────────────────────────────
 WORKDIR /app
-
-# Copy the pyproject.toml and uv.lock first (for caching)
 COPY pyproject.toml uv.lock ./
-
-# Install project dependencies using uv
 RUN uv sync
 
-# Copy the rest of the application
+# ── Application source ───────────────────────────────────────────────────────
 COPY . .
 
-# Ensure the container uses the virtual environment created by uv
+# Add the project venv to PATH so `python` resolves to the venv interpreter
 ENV PATH="/app/.venv/bin:$PATH"
 
-# Run the application by default
-CMD ["python", "PointCloudBranchPruneAnnotator.py"]
+# ── Entrypoint ───────────────────────────────────────────────────────────────
+CMD ["python", "Annotator.py"]

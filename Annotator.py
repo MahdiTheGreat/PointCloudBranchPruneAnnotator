@@ -197,12 +197,17 @@ def review_gripper(
     y_axis   = np.cross(z_axis, x_axis)
 
     state = {"pos": position.copy(), "fwd": z_axis, "up": y_axis, "right": x_axis, "zoom": 0.05}
+    
+    # Move gripper backwards from the exact pruning point initially
+    offset = -z_axis * 0.10
+    state["pos"] += offset
+    gripper_mesh.translate(offset, relative=True)
 
     def update_camera(vis, init=False):
         vc = vis.get_view_control()
         if vc is not None:
-            lookat = state["pos"] + state["fwd"] * 0.1
-            front  = -state["fwd"] + state["up"] * 0.15
+            lookat = state["pos"] + state["fwd"] * 0.1 + state["up"] * 0.08
+            front  = -state["fwd"] + state["up"] * 0.35
             front /= np.linalg.norm(front)
             vc.set_lookat(lookat); vc.set_front(front); vc.set_up(state["up"])
             if init:
@@ -245,10 +250,19 @@ def review_gripper(
     vis.add_geometry(pcd)
     vis.add_geometry(gripper_mesh)
 
-    # Cyan sphere marks the original pruning point
+    # Orange "textured" sphere marks the original pruning point
     max_ext = pcd.get_axis_aligned_bounding_box().get_max_extent()
-    marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.005)
-    marker.paint_uniform_color([0.0, 1.0, 1.0])
+    marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.005, resolution=30)
+    
+    # Texture by assigning slightly varying orange colors to vertices
+    vertices = np.asarray(marker.vertices)
+    colors = np.zeros_like(vertices)
+    colors[:, 0] = 1.0  # R
+    colors[:, 1] = 0.6 + np.random.uniform(-0.15, 0.15, len(vertices))  # G
+    colors[:, 2] = np.random.uniform(0.0, 0.1, len(vertices))  # B
+    marker.vertex_colors = o3d.utility.Vector3dVector(colors)
+    marker.compute_vertex_normals()
+    
     marker.translate(position)
     vis.add_geometry(marker)
 
@@ -256,7 +270,7 @@ def review_gripper(
     pcd_ext     = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
     grip_ext    = np.linalg.norm(gripper_mesh.get_axis_aligned_bounding_box().get_extent())
     if pcd_ext > 1e-6:
-        state["zoom"] = max(0.01, min((grip_ext / pcd_ext) * 1.5, 1.0))
+        state["zoom"] = max(0.01, min((grip_ext / pcd_ext) * 2.5, 1.0))
 
     update_camera(vis, init=True)
 
@@ -596,7 +610,7 @@ class BranchAnnotationWindow(QMainWindow):
 
     def _browse_folder(self):
         folder = QFileDialog.getExistingDirectory(
-            self, "Select Dataset Folder", self._folder_path or os.path.expanduser("~")
+            self, "Select Dataset Folder", self._folder_path or os.path.dirname(os.path.abspath(__file__))
         )
         if folder:
             self._load_folder(folder)

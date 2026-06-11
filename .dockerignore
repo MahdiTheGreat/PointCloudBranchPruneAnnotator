@@ -1,3 +1,30 @@
-.venv
-.git
-__pycache__
+# ── Python artefacts ─────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# ── Virtual environment (managed by uv inside the container) ─────────────────
+.venv/
+
+# ── Git history ───────────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── IDE / editor files ────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── OS metadata ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Windows build artefacts ───────────────────────────────────────────────────
+build_windows.bat
+dist/
+build/
+*.spec

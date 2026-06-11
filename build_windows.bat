@@ -28,7 +28,7 @@ echo [2/3] Building executable with PyInstaller...
 REM --onedir creates a folder with the executable and its dependencies (better for large libs like open3d)
 REM --windowed prevents a command prompt window from appearing when the GUI starts
 REM --noconfirm overwrites existing build directories without prompting
-call uv run pyinstaller --noconfirm --onedir --windowed --name "PointCloudBranchPruneAnnotator" PointCloudBranchPruneAnnotator.py
+call uv run pyinstaller --noconfirm --onedir --windowed --name "PointCloudBranchPruneAnnotator" Annotator.py
 if %errorlevel% neq 0 (
     echo [Error] PyInstaller build failed.
     pause
