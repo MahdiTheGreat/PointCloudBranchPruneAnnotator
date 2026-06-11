@@ -90,7 +90,10 @@ If a folder path is provided as a command-line argument it is loaded immediately
    - Press **Q** or **Escape** to generate the virtual gripper.
    - Press **Q** with **0 picks** to finish and close this file's session.
 5. **Pilot the Gripper (Stage 2)**: A first-person review window opens. The camera is locked onto the gripper. A cyan sphere marks the original pruning point.
-6. **Save or Discard**: Press **C** to confirm (saves pose to JSON) or **X** to discard and retry.
+6. **Save, Discard, or Toggle View**: 
+   - Press **C** to confirm (saves pose to JSON).
+   - Press **X** to discard and retry.
+   - Press **T** to toggle camera tracking (detaches camera to allow free-viewing while piloting).
 
 ---
 
@@ -117,6 +120,7 @@ If a folder path is provided as a command-line argument it is loaded immediately
 | Thrust Forward / Backward | R / F |
 | Confirm & Save | C |
 | Discard & Retry | X |
+| Toggle Camera Tracking | T |
 
 ---
 

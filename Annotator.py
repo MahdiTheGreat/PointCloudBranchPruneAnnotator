@@ -196,7 +196,7 @@ def review_gripper(
     x_axis  /= np.linalg.norm(x_axis)
     y_axis   = np.cross(z_axis, x_axis)
 
-    state = {"pos": position.copy(), "fwd": z_axis, "up": y_axis, "right": x_axis, "zoom": 0.05}
+    state = {"pos": position.copy(), "fwd": z_axis, "up": y_axis, "right": x_axis, "zoom": 0.05, "tracking": True}
     
     # Move gripper backwards from the exact pruning point initially
     offset = -z_axis * 0.10
@@ -204,6 +204,8 @@ def review_gripper(
     gripper_mesh.translate(offset, relative=True)
 
     def update_camera(vis, init=False):
+        if not init and not state["tracking"]:
+            return
         vc = vis.get_view_control()
         if vc is not None:
             lookat = state["pos"] + state["fwd"] * 0.1 + state["up"] * 0.08
@@ -215,6 +217,11 @@ def review_gripper(
 
     def on_discard(vis): confirmed[0] = False; vis.close(); return False
     def on_confirm(vis): confirmed[0] = True;  vis.close(); return False
+    def on_toggle_tracking(vis):
+        state["tracking"] = not state["tracking"]
+        if state["tracking"]:
+            update_camera(vis, init=False)
+        return False
 
     def get_rot_cb(axis, sign):
         def cb(vis):
@@ -242,7 +249,7 @@ def review_gripper(
     vis = o3d.visualization.VisualizerWithKeyCallback()
     vis.create_window(
         window_name=(
-            "Review Gripper  |  'C': Confirm  'X': Discard  "
+            "Review Gripper  |  'C': Confirm  'X': Discard  'T': Toggle Tracking  "
             "|  W/S Pitch  A/D Yaw  Q/E Roll  |  Arrows Strafe  R/F Thrust"
         ),
         width=1280, height=720,
@@ -281,6 +288,7 @@ def review_gripper(
 
     vis.register_key_callback(ord('C'), on_confirm)
     vis.register_key_callback(ord('X'), on_discard)
+    vis.register_key_callback(ord('T'), on_toggle_tracking)
     vis.register_key_callback(ord('W'), get_rot_cb(0, -1))
     vis.register_key_callback(ord('S'), get_rot_cb(0,  1))
     vis.register_key_callback(ord('A'), get_rot_cb(1, -1))
@@ -508,7 +516,7 @@ class BranchAnnotationWindow(QMainWindow):
             "The camera is attached directly to the gripper. Pilot it into position:\n"
             "• Orientation: W/S (Pitch Up/Down) | A/D (Yaw Left/Right) | Q/E (Roll CCW/CW)\n"
             "• Translation: Arrow Keys (Strafe Up/Down/Left/Right) | R/F (Thrust Forward/Backward)\n"
-            "• Actions: Press C to confirm & save 4×4 pose to JSON. Press X to discard."
+            "• Actions: Press C to confirm (save), X to discard, T to toggle camera tracking."
         )
         instructions.setWordWrap(True)
         instructions.setStyleSheet("color: #aaa; font-size: 10pt;")
