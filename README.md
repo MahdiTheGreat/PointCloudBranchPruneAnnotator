@@ -47,6 +47,17 @@ uv pip install numpy open3d scikit-learn PyQt5
 
 ---
 
+## Windows Executable
+
+A standalone Windows executable can be built using the provided `build_windows.bat` script. This script uses **PyInstaller** (`--onedir` flag) to bundle the Python runtime and all dependencies (like Open3D and PyQt5) into a single folder (`dist\PointCloudBranchPruneAnnotator`).
+
+**Important Notes for Windows:**
+- **No Installation Required:** End users do not need to install Python or any dependencies to run the built `.exe`.
+- **System Requirements:** The application is built for 64-bit systems and requires a modern Windows OS (Windows 8.1/10/11) along with basic OpenGL graphics drivers for the 3D viewer.
+- **C++ Redistributable:** In rare cases on fresh Windows installations, users may need to install the Microsoft Visual C++ Redistributable if the bundled DLLs are not sufficient.
+
+---
+
 ## Usage
 
 ```bash
@@ -87,7 +98,8 @@ If a folder path is provided as a command-line argument it is loaded immediately
 To make the annotation process robust and seamless across point clouds of varying densities, the application uses several smart calculations under the hood:
 
 ### 1. Dynamic Parameter Scaling
-Instead of using hardcoded values, the application calculates the point cloud's "resolution" every time a file is loaded by measuring the average nearest-neighbor distance. 
+Instead of using hardcoded global values, the application calculates the point cloud's "resolution" every time a file is loaded by measuring the average nearest-neighbor distance. 
+*(Note: The average nearest-neighbor calculation is currently hardcoded to $k=1$, meaning it only measures the distance to the single closest point. The scale multipliers below are also hardcoded).*
 - The clustering radius (`DBSCAN_EPS`) is scaled to **2.5x** this average.
 - The virtual shear thickness (`CUBOID_HEIGHT`) is scaled to **1.5x** this average.
 This ensures the cuts are perfectly proportioned regardless of point density.
