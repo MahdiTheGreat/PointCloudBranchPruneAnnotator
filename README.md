@@ -21,17 +21,22 @@ The main GUI application. Select a dataset folder, pick which PLY files to annot
 - **Annotation Management**: Open a dialog per file to view, delete individual annotations, or clear all annotations for that file.
 - **Structured JSON Output**: Each PLY file gets its own `.json` file containing pruning point index, cut-plane transformation matrix, and branch point indices.
 - **Dynamic Parameter Scaling**: Clustering radius is auto-tuned to the file's point density (median nearest-neighbour distance × a user-adjustable multiplier).
+- **Cross-Platform**: Runs natively on **Windows** (64-bit) and **Linux** (x86_64). A standalone Windows `.exe` can also be built with the included `build_windows.bat`.
 
 ---
 
 ## Requirements
 
-The application requires Python 3.8+ and the following packages:
+The application requires **Python 3.10+** and the following packages:
 - `numpy`
 - `open3d`
 - `scikit-learn`
 - `scipy`
 - `PyQt5`
+
+> **Platform Note:** Open3D only provides pre-built wheels for **64-bit Windows** (`AMD64`) and **64-bit Linux** (`x86_64`). Running on 32-bit systems or macOS is not supported.
+>
+> The naming here is a known historical quirk: Python reports `AMD64` for *all* 64-bit x86 CPUs on Windows (Intel included), because AMD invented the 64-bit x86 extension and the name was baked into Windows tooling before Intel adopted it. Similarly, Python reports `win32` as the platform identifier on all versions of Windows — both 32-bit and 64-bit — because the core Windows API has been called "Win32" since Windows 95.
 
 ---
 
@@ -40,9 +45,18 @@ The application requires Python 3.8+ and the following packages:
 Using `uv` (recommended):
 
 ```bash
-# Create a virtual environment and install dependencies
-uv venv
-uv pip install numpy open3d scikit-learn scipy PyQt5
+# Sync all dependencies from pyproject.toml into a local virtual environment
+uv sync
+
+# Run the application
+uv run Annotator.py
+```
+
+Alternatively, using `pip`:
+
+```bash
+pip install numpy open3d scikit-learn scipy PyQt5
+python Annotator.py
 ```
 
 ---
@@ -53,7 +67,8 @@ A standalone Windows executable can be built using the provided `build_windows.b
 
 **Important Notes for Windows:**
 - **No Installation Required:** End users do not need to install Python or any dependencies to run the built `.exe`.
-- **System Requirements:** The application is built for 64-bit systems and requires a modern Windows OS (Windows 8.1/10/11) along with basic OpenGL graphics drivers for the 3D viewer.
+- **System Requirements:** The application requires a **64-bit Windows** system (Windows 10 or Windows 11) and basic OpenGL graphics drivers for the 3D viewer.
+- **Build Machine Matters:** PyInstaller executables are forward-compatible but not always backward-compatible with older Windows versions. Build on the **oldest Windows version you intend to support** (e.g., build on Windows 10 to guarantee it runs on both Windows 10 and 11).
 - **C++ Redistributable:** In rare cases on fresh Windows installations, users may need to install the Microsoft Visual C++ Redistributable if the bundled DLLs are not sufficient.
 
 ---
@@ -82,12 +97,12 @@ If a folder path is provided as a command-line argument it is loaded immediately
    - Press **Q** or **Escape** to generate the virtual gripper.
    - Press **Q** with **0 picks** to finish and close this file's session.
 5. **Pilot the Gripper (Stage 2)**: A first-person review window opens. The camera can be moved independently from the gripper. A solid orange sphere marks the original pruning point, and a solid cyan/blue sphere marks the seed point. Additionally, a **solid blue arrow** protruding from the center of the cuboid explicitly displays the Z-axis direction to help ensure it points toward the branch.
-6. **Confirm, Discard, or Skip Cluster**: 
+6. **Confirm, Discard, or Skip Cluster**:
    - Press **C** to confirm the cut-plane and proceed to cluster review.
    - Press **X** to discard and retry placing the cuboid.
    - Press **B** to accept the gripper placement but skip clustering entirely.
    - Press **T** to recenter the camera on the gripper.
-7. **Review Cluster (Stage 3)**: If confirmed in Stage 2, the DBSCAN cluster is displayed in orange.
+7. **Review Cluster (Stage 3)**: If confirmed in Stage 2, the cluster is displayed in orange.
    - Press **C** to accept the cluster and save the annotation.
    - Press **X** to reject the cluster and return to Stage 2 to reposition the cuboid.
 
@@ -98,7 +113,14 @@ If a folder path is provided as a command-line argument it is loaded immediately
 To make the annotation process robust and seamless across point clouds of varying densities, the application uses several smart calculations under the hood:
 
 ### 1. Interactive Dynamic Parameter Scaling
-Every time a file is loaded the application measures the **median** nearest-neighbour distance across all points. This median (rather than the mean) is robust to isolated noise/outlier points that would otherwise inflate the threshold. The UI exposes a multiplier so you can tune the effective radius — a multiplier of 2.5 means the clustering radius is exactly 2.5× the median point spacing, guaranteeing robust results regardless of scan density.
+
+Every time a file is loaded, the application measures the **median** nearest-neighbour (NN) distance across all points. The UI exposes a multiplier so you can tune the effective clustering radius — a multiplier of 2.5 means the clustering radius is exactly 2.5× the median NN distance.
+
+**Why median instead of mean?** The median is robust to isolated noise and outlier points that would otherwise inflate the threshold significantly.
+
+**Known limitation — non-uniform point clouds:** `compute_nearest_neighbor_distance()` returns the distance to each point's single nearest neighbour. On point clouds where density varies significantly (e.g., a very dense trunk scan combined with sparse outer branches), the *median* of these distances will be dominated by the densest region of the cloud. This causes the auto-computed radius to be **too small** for sparse branch sections, potentially causing the clusterer to fail to connect distant-but-connected points on those sections. If this happens:
+- Increase the **Radius Mult** (or **Eps Mult**) spinner in the Clustering Settings panel to compensate.
+- Or re-annotate after downsampling the dense region of the point cloud to make density more uniform.
 
 ### 2. Graph-Based Branch Clustering
 The primary clustering mechanism is a **Radius Graph** (connected-components), with DBSCAN available as a legacy alternative:
@@ -106,10 +128,20 @@ The primary clustering mechanism is a **Radius Graph** (connected-components), w
 2. **Connected Components**: The virtual cuboid severs the branch from the trunk via half-space exclusion. The algorithm then floods out from the seed point through the graph, stopping precisely at the cut-plane and cleanly isolating the target branch.
 
 ### 3. Half-Space Exclusion (Clean Cuts)
-Before running the clusterer, the application masks out the entire half-space on the opposite side of the cut-plane from the seed point. Points that fall exactly *on* the cut-plane are also excluded, preventing any cross-cut bleed. To strictly enforce a deterministic Z-axis direction in the output data, if the seed point itself is mathematically detected to lie perfectly flat on the cut-plane, a warning dialog blocks the operation (even if you attempt to "Skip" the cluster) and forces you to reposition the cuboid.
+Before running the clusterer, the application masks out the entire half-space on the opposite side of the cut-plane from the seed point. Points that fall exactly *on* the cut-plane are also excluded (using `<= 0` rather than `< 0`), preventing any cross-cut bleed.
 
-### 4. Overhead Edge-On Viewing
+To strictly enforce a deterministic Z-axis direction in the output data, the seed point proximity to the cut-plane is checked with an **epsilon tolerance** (`1e-6`) rather than an exact zero comparison. This correctly catches numerically near-zero cases that floating-point arithmetic would miss. If the seed is detected to be too close to the plane, a warning dialog blocks the operation and forces you to reposition the cuboid.
+
+### 4. Right-Handed Transformation Matrix
+The saved 4×4 transformation matrix always has a **right-handed** rotation component (determinant = +1). If the cuboid's raw Z-axis happens to point away from the branch (seed point on the wrong side), the app corrects this by flipping **both the X and Z columns** together. Flipping two columns preserves `det(R) = +1`, producing a valid rotation rather than a reflection.
+
+### 5. Overhead Edge-On Viewing
 Pressing the **T** key in Stage 2 snaps the camera to look directly *down* at the center of the gripper from above. Because the virtual cut-plane is so thin, viewing it edge-on makes it appear as a sharp line cutting across the branch, allowing easy verification of the cut angle.
+
+### 6. Mutually Exclusive Labels & Hierarchical Annotation
+During the clustering phase, the algorithm explicitly excludes any points that belong to previously saved annotations. This creates "invisible walls" that prevent the algorithm from bleeding into neighboring branches that have already been labeled, ensuring mutually exclusive instance labels.
+
+**Hierarchical Annotation Strategy**: Because of this exclusion logic, you can annotate a tree hierarchically to solve difficult boundary problems. If a parent branch and a child branch merge smoothly, it can be difficult for the clustering algorithm to know where to stop. By annotating the smaller child branches *first*, those points become locked. Then, when you annotate the parent branch later, the clustering algorithm will naturally stop exactly at the boundary of the child branches since it is physically blocked from claiming those points.
 
 ---
 
@@ -176,9 +208,9 @@ Annotations are saved in a separate `.json` file for each `.ply` file in the dat
 | Field | Description |
 |-------|-------------|
 | `annotation_id` | Unique 1-based identifier for the annotation |
-| `transformation_matrix` | 4x4 matrix capturing the precise position and orientation of the cut-plane cuboid. The Z-axis is strictly enforced to point outwards toward the pruned branch. |
-| `branch_point_count` | Number of points in the annotated branch cluster |
-| `branch_point_indices` | List of point indices in the branch cluster |
+| `transformation_matrix` | 4×4 rigid-body matrix capturing the precise position and orientation of the cut-plane cuboid. The Z-axis is strictly enforced to point outward toward the pruned branch, and the rotation component is always right-handed (det = +1). |
+| `branch_point_count` | Number of points in the annotated branch cluster (0 if clustering was skipped) |
+| `branch_point_indices` | List of point indices in the branch cluster (empty list if clustering was skipped) |
 
 ---
 
@@ -196,7 +228,7 @@ This script reads every `.ply` and `.json` pair in a folder, loads them into a s
 
 ## Extending the App: Adding Custom Algorithms
 
-The app uses a dynamic plugin architecture for clustering. There is no hardcoded list of algorithms; instead, the UI dynamically loads them at runtime using Python's subclass discovery (`BaseClustering.__subclasses__()`). 
+The app uses a dynamic plugin architecture for clustering. There is no hardcoded list of algorithms; instead, the UI dynamically loads them at runtime using Python's subclass discovery (`BaseClustering.__subclasses__()`).
 
 The base blueprint (`BaseClustering`) and the currently active built-in algorithms (`RadiusGraphClustering` and `DBSCANClustering`) are defined in `Annotator.py` starting around **line 197**.
 

@@ -3,6 +3,7 @@ echo ====================================================
 echo Building Branch Clustering App Windows Executable
 echo ====================================================
 
+
 REM Check if uv is installed
 where uv >nul 2>nul
 if %errorlevel% neq 0 (
@@ -28,7 +29,7 @@ echo [2/3] Building executable with PyInstaller...
 REM --onedir creates a folder with the executable and its dependencies (better for large libs like open3d)
 REM --windowed prevents a command prompt window from appearing when the GUI starts
 REM --noconfirm overwrites existing build directories without prompting
-call uv run pyinstaller --noconfirm --onedir --windowed --name "PointCloudBranchPruneAnnotator" Annotator.py
+call uv run pyinstaller --noconfirm --onedir --windowed --name "PointCloudBranchPruneAnnotator" --distpath "builtApplication" Annotator.py
 if %errorlevel% neq 0 (
     echo [Error] PyInstaller build failed.
     pause
@@ -37,6 +38,6 @@ if %errorlevel% neq 0 (
 
 echo.
 echo [3/3] Build successful!
-echo The built application can be found in the "dist\BranchAnnotationTool" folder.
-echo You can run the application by double clicking "dist\BranchAnnotationTool\BranchAnnotationTool.exe"
+echo The built application can be found in the "builtApplication\PointCloudBranchPruneAnnotator" folder.
+echo You can run the application by double clicking "builtApplication\PointCloudBranchPruneAnnotator\PointCloudBranchPruneAnnotator.exe"
 pause

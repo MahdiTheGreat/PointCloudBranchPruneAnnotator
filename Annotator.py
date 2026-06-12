@@ -50,13 +50,27 @@ try:
             self.log = open(filename, "a", encoding="utf-8")
 
         def write(self, message):
-            self.terminal.write(message)
-            self.log.write(message)
-            self.log.flush()
+            if self.terminal is not None:
+                try:
+                    self.terminal.write(message)
+                except Exception:
+                    pass
+            try:
+                self.log.write(message)
+                self.log.flush()
+            except Exception:
+                pass
 
         def flush(self):
-            self.terminal.flush()
-            self.log.flush()
+            if self.terminal is not None:
+                try:
+                    self.terminal.flush()
+                except Exception:
+                    pass
+            try:
+                self.log.flush()
+            except Exception:
+                pass
 
     log_path = "annotator_app.log"
     with open(log_path, "a", encoding="utf-8") as f:
@@ -658,7 +672,8 @@ class BranchAnnotationWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Annotator")
-        self.setGeometry(100, 100, 860, 620)
+        self.setGeometry(100, 100, 860, 660)
+        self.setFixedSize(860, 660)
 
         self._folder_path: str = ""
         self._ply_files:   List[str] = []          # just basenames
@@ -843,6 +858,84 @@ class BranchAnnotationWindow(QMainWindow):
         """)
 
     # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _rebuild_annotated_indices(self):
+        """Recompute _annotated_point_indices from the current _annotations list."""
+        self._annotated_point_indices = set()
+        for ann in self._annotations:
+            for idx in ann.get("branch_point_indices", []):
+                self._annotated_point_indices.add(int(idx))
+
+    @staticmethod
+    def _build_transformation_matrix(
+        cub_R: np.ndarray, cub_center: np.ndarray, seed_sign: float
+    ) -> np.ndarray:
+        """
+        Build a 4x4 rigid-body transformation matrix from a cuboid rotation and center.
+
+        If *seed_sign* is negative the raw Z-axis points away from the branch, so we
+        flip columns X and Z together.  Flipping exactly two columns preserves
+        det(R) = +1 (right-handed frame) while reversing the Z direction.
+        """
+        final_R = cub_R.copy()
+        if seed_sign < 0:
+            # Flip Z to point toward the branch (seed) side of the cut.
+            # Simultaneously flip X to keep det(R) = +1 (right-handed frame).
+            final_R[:, 0] = -final_R[:, 0]
+            final_R[:, 2] = -final_R[:, 2]
+        T = np.eye(4)
+        T[:3, :3] = final_R
+        T[:3, 3]  = cub_center
+        print(f"  [Transform] Final matrix computed. Translation: "
+              f"({cub_center[0]:.4f}, {cub_center[1]:.4f}, {cub_center[2]:.4f})")
+        return T
+
+    def _commit_annotation(
+        self,
+        T_matrix: np.ndarray,
+        cub_center: np.ndarray,
+        cluster_idxs: Optional[np.ndarray],
+    ) -> None:
+        """
+        Append one annotation entry, update in-memory state, save to disk, and
+        refresh the result label.  *cluster_idxs* is None (or empty) for skip.
+        """
+        skipped      = cluster_idxs is None or len(cluster_idxs) == 0
+        point_count  = 0 if skipped else int(len(cluster_idxs))
+        point_list   = [] if skipped else cluster_idxs.tolist()
+
+        ann_entry = {
+            "annotation_id":        len(self._annotations) + 1,
+            "transformation_matrix": T_matrix.tolist(),
+            "branch_point_count":   point_count,
+            "branch_point_indices": point_list,
+        }
+        self._annotations.append(ann_entry)
+
+        if not skipped:
+            for i in cluster_idxs:
+                self._annotated_point_indices.add(int(i))
+
+        out_path = self._save_active_file_annotations()
+
+        label = (
+            f"✔  [{len(self._annotations)}]  Cluster skipped  →  saved."
+            if skipped else
+            f"✔  [{len(self._annotations)}]  {point_count:,} branch pts detected  →  saved."
+        )
+        self._lbl_result.setText(label)
+        QApplication.processEvents()
+
+        branch_info = "0 (skipped)" if skipped else f"{point_count:,}"
+        print(
+            f"[Annotation {len(self._annotations)}] "
+            f"Center=({cub_center[0]:.2f},{cub_center[1]:.2f},{cub_center[2]:.2f})  "
+            f"Branch pts={branch_info}  → {out_path}"
+        )
+
+    # ------------------------------------------------------------------
     # Folder / file management
     # ------------------------------------------------------------------
 
@@ -981,10 +1074,7 @@ class BranchAnnotationWindow(QMainWindow):
         file_data = self._folder_annotations.get(ply_name, {})
         self._annotations = list(file_data.get("annotations", []))
         # Rebuild the set of already-annotated point indices from stored data
-        self._annotated_point_indices = set()
-        for ann in self._annotations:
-            for idx in ann.get("branch_point_indices", []):
-                self._annotated_point_indices.add(int(idx))
+        self._rebuild_annotated_indices()
 
         self._lbl_status.setText(
             f"Loaded {ply_name}  ({len(pcd.points):,} pts). "
@@ -1151,11 +1241,12 @@ class BranchAnnotationWindow(QMainWindow):
                 # Compute seed_sign to ensure Z points towards branch
                 normal_vec = cub_R[:, 2]
                 seed_vec = np.array(seed_coord) - cub_center
-                seed_sign = np.sign(np.dot(seed_vec, normal_vec))
-                
-                if seed_sign == 0:
-                    # Seed point lies exactly on the cut plane — it is impossible to determine
-                    # which side the branch is on, so clustering would use an arbitrary half-space.
+                dot = float(np.dot(seed_vec, normal_vec))
+                seed_sign = np.sign(dot)
+
+                if abs(dot) < 1e-6:
+                    # Seed point is numerically on (or extremely close to) the cut plane —
+                    # cannot reliably determine which half-space the branch is in.
                     # Force the user to reposition the cuboid instead of silently recording bad data.
                     QMessageBox.warning(
                         self, "Seed Point On Cut Plane",
@@ -1168,37 +1259,8 @@ class BranchAnnotationWindow(QMainWindow):
                     continue
 
                 if action == "skip":
-                    
-                    T_matrix = np.eye(4)
-                    final_R = cub_R.copy()
-                    if seed_sign < 0:
-                        final_R[:, 1] = -final_R[:, 1]
-                        final_R[:, 2] = -final_R[:, 2]
-                    T_matrix[:3, :3] = final_R
-                    T_matrix[:3, 3] = cub_center
-                    
-                    print(f"  [Transform] Final matrix computed. Translation: "
-                          f"({cub_center[0]:.4f}, {cub_center[1]:.4f}, {cub_center[2]:.4f})")
-
-                    ann_entry = {
-                        "annotation_id":       len(self._annotations) + 1,
-                        "transformation_matrix": T_matrix.tolist(),
-                        "branch_point_count":  0,
-                        "branch_point_indices": [],
-                    }
-                    self._annotations.append(ann_entry)
-                    out_path = self._save_active_file_annotations()
-
-                    msg = (
-                        f"✔  [{len(self._annotations)}]  Cluster skipped  →  saved."
-                    )
-                    self._lbl_result.setText(msg)
-                    QApplication.processEvents()
-                    print(
-                        f"[Annotation {len(self._annotations)}] "
-                        f"Center=({cub_center[0]:.2f},{cub_center[1]:.2f},{cub_center[2]:.2f})  Branch pts=0 (skipped)  "
-                        f"→ {out_path}"
-                    )
+                    T_matrix = self._build_transformation_matrix(cub_R, cub_center, seed_sign)
+                    self._commit_annotation(T_matrix, cub_center, cluster_idxs=None)
                     break
 
                 # action == "confirm"
@@ -1217,10 +1279,18 @@ class BranchAnnotationWindow(QMainWindow):
                 # Using <= 0 (instead of < 0) also removes on-plane points (sign == 0),
                 # preventing them from bleeding across the cut into the cluster.
                 wrong_half_mask = (points_sign * seed_sign <= 0)
-                combined_mask = inside_mask | wrong_half_mask
+                
+                # Also exclude points that have already been annotated in previous rounds
+                already_annotated_mask = np.zeros(len(all_points), dtype=bool)
+                if self._annotated_point_indices:
+                    idx_arr = np.fromiter(self._annotated_point_indices, dtype=np.int64)
+                    already_annotated_mask[idx_arr] = True
+
+                combined_mask = inside_mask | wrong_half_mask | already_annotated_mask
 
                 print(f"  [Stage 2] Cuboid applied. Masked {np.sum(combined_mask):,} points "
-                      f"({np.sum(inside_mask):,} inside cuboid, {np.sum(wrong_half_mask):,} on wrong side/plane).")
+                      f"({np.sum(inside_mask):,} inside cuboid, {np.sum(wrong_half_mask):,} on wrong side/plane, "
+                      f"{np.sum(already_annotated_mask):,} already annotated).")
 
                 cluster_idxs = algo.cluster(
                     all_points, seed_idx, exclude_mask=combined_mask, **algo_kwargs
@@ -1258,40 +1328,8 @@ class BranchAnnotationWindow(QMainWindow):
                     QApplication.processEvents()
                     break
                 
-                T_matrix = np.eye(4)
-                final_R = cub_R.copy()
-                if seed_sign < 0:
-                    final_R[:, 1] = -final_R[:, 1]
-                    final_R[:, 2] = -final_R[:, 2]
-                T_matrix[:3, :3] = final_R
-                T_matrix[:3, 3] = cub_center
-                
-                print(f"  [Transform] Final matrix computed. Translation: "
-                      f"({cub_center[0]:.4f}, {cub_center[1]:.4f}, {cub_center[2]:.4f})")
-
-                ann_entry = {
-                    "annotation_id":       len(self._annotations) + 1,
-                    "transformation_matrix": T_matrix.tolist(),
-                    "branch_point_count":  int(len(cluster_idxs)),
-                    "branch_point_indices": cluster_idxs.tolist(),
-                }
-                self._annotations.append(ann_entry)
-
-                for i in cluster_idxs:
-                    self._annotated_point_indices.add(int(i))
-
-                out_path = self._save_active_file_annotations()
-
-                msg = (
-                    f"✔  [{len(self._annotations)}]  {len(cluster_idxs):,} branch pts detected  →  saved."
-                )
-                self._lbl_result.setText(msg)
-                QApplication.processEvents()
-                print(
-                    f"[Annotation {len(self._annotations)}] "
-                    f"Center=({cub_center[0]:.2f},{cub_center[1]:.2f},{cub_center[2]:.2f})  Branch pts={len(cluster_idxs):,}  "
-                    f"→ {out_path}"
-                )
+                T_matrix = self._build_transformation_matrix(cub_R, cub_center, seed_sign)
+                self._commit_annotation(T_matrix, cub_center, cluster_idxs)
                 break
 
         self._btn_annotate.setEnabled(True)
@@ -1338,10 +1376,7 @@ class BranchAnnotationWindow(QMainWindow):
             # deletion + re-number, breaking traceability for the current session.
             if ply_name == self._active_ply_name:
                 self._annotations = list(remaining)
-                self._annotated_point_indices = set()
-                for ann in self._annotations:
-                    for idx in ann.get("branch_point_indices", []):
-                        self._annotated_point_indices.add(int(idx))
+                self._rebuild_annotated_indices()
 
             n_remaining = len(remaining)
             n_removed   = len(anns) - n_remaining

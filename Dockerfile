@@ -4,7 +4,7 @@
 # Run:    ./run_docker.sh
 # ─────────────────────────────────────────────────────────────────────────────
 
-FROM python:3.12-slim
+FROM python:3.10-slim
 
 # Prevent .pyc files and force stdout/stderr to be unbuffered
 ENV PYTHONDONTWRITEBYTECODE=1
