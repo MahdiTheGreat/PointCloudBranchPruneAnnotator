@@ -4,7 +4,7 @@ Annotator
 Folder-based annotation workflow:
   1. Select a folder containing PLY point cloud files.
   2. Select a file and click "Annotate" to open the 3-D picking viewer.
-  3. Annotations are stored in a single 'annotations.json' for the whole folder.
+  3. Annotations are stored separately for each PLY file (same name as the PLY file and .json extension).
   4. Select an already-annotated file and click "Manage Annotations" to view,
      delete individual annotations, or clear all annotations for that file.
 
@@ -22,7 +22,12 @@ Each round in the 3-D viewer:
     Pilot the cuboid to the exact cut plane on the branch:
     • Orientation: W/S Pitch  |  A/D Yaw  |  Q/E Roll
     • Translation: Arrow Keys Strafe  |  R/F Thrust
-    • Press C to confirm (runs clustering & saves).  X to discard and retry.
+    • Press C to confirm (runs clustering → Stage 3).  X to discard and retry.
+    • Press B to skip clustering entirely (saves annotation with 0 branch points).
+
+  Stage 3 — Cluster Review:
+    • The clustered branch is highlighted in orange.
+    • Press C to accept and save.  X to reject and reposition the cuboid.
 
   Press Q with 0 picks (Stage 1) to finish annotating the current file.
 
@@ -35,16 +40,32 @@ import os
 import json
 import copy
 import datetime
-from typing import Optional, Set, Tuple, List
+from typing import Optional, Set, Tuple, List, Dict
 
-# --- Redirect stdout and stderr to a log file ---
+# --- Redirect stdout and stderr to a log file AND terminal ---
 try:
-    log_file = open("annotator_app.log", "a", encoding="utf-8")
-    log_file.write(f"\n\n--- App Started at {datetime.datetime.now()} ---\n")
-    sys.stdout = log_file
-    sys.stderr = log_file
-except Exception:
-    pass
+    class DualLogger(object):
+        def __init__(self, filename, stream):
+            self.terminal = stream
+            self.log = open(filename, "a", encoding="utf-8")
+
+        def write(self, message):
+            self.terminal.write(message)
+            self.log.write(message)
+            self.log.flush()
+
+        def flush(self):
+            self.terminal.flush()
+            self.log.flush()
+
+    log_path = "annotator_app.log"
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(f"\n\n--- App Started at {datetime.datetime.now()} ---\n")
+        
+    sys.stdout = DualLogger(log_path, sys.stdout)
+    sys.stderr = DualLogger(log_path, sys.stderr)
+except Exception as e:
+    print(f"Failed to setup dual logging: {e}")
 # ------------------------------------------------
 
 # Force X11 (xcb) backend on GNOME Wayland (Linux only)
@@ -58,6 +79,9 @@ if sys.platform.startswith("linux"):
 import numpy as np
 import open3d as o3d
 from sklearn.cluster import DBSCAN
+from sklearn.neighbors import radius_neighbors_graph
+from scipy.sparse.csgraph import connected_components
+from abc import ABC, abstractmethod
 
 from PyQt5.QtCore    import Qt, QSize
 from PyQt5.QtGui     import QFont, QCloseEvent, QColor
@@ -66,17 +90,17 @@ from PyQt5.QtWidgets import (
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QGroupBox, QMessageBox, QProgressBar,
     QListWidget, QListWidgetItem, QDialog,
-    QAbstractItemView, QFrame
+    QAbstractItemView, QFrame, QComboBox, QDoubleSpinBox, QSpinBox, QStackedWidget
 )
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DBSCAN_EPS         = 0.02       # neighbourhood radius for on-the-fly clustering
-DBSCAN_MIN_SAMPLES = 10         # minimum points per cluster
+DBSCAN_EPS         = 0.02       # fallback radius used only when avg point distance cannot be computed
+DBSCAN_MIN_SAMPLES = 10         # minimum points per cluster (DBSCAN only)
 
 # Cuboid (cut-plane) dimensions
-CUBOID_HEIGHT = 0.0025          # along the branch axis (< DBSCAN_EPS → splits cluster)
+CUBOID_HEIGHT = 0.0025          # fallback height along the branch axis; normally avg_dist * 1.5
 CUBOID_SIDE   = 0.08            # square cross-section side length
 
 # Display colours  (RGB in [0, 1])
@@ -128,6 +152,17 @@ def create_cuboid_mesh(
     # Centre the box at origin before rotating
     box.translate([-s / 2, -s / 2, -h / 2])
     box.paint_uniform_color([0.90, 0.30, 0.10])   # vivid orange-red
+    
+    # Add an arrow to visualize just the Z-axis (Blue)
+    arrow = o3d.geometry.TriangleMesh.create_arrow(
+        cylinder_radius=s * 0.015,
+        cone_radius=s * 0.04,
+        cylinder_height=s * 1.2,
+        cone_height=s * 0.3
+    )
+    arrow.paint_uniform_color([0.0, 0.0, 1.0])
+    box += arrow
+    
     box.compute_vertex_normals()
     box.rotate(R, center=(0, 0, 0))
     box.translate(position)
@@ -159,46 +194,116 @@ def points_inside_cuboid(
 # On-the-fly clustering
 # ---------------------------------------------------------------------------
 
-def cluster_from_seed(
-    points: np.ndarray,
-    seed_idx: int,
-    exclude_mask: np.ndarray,
-    eps: float = DBSCAN_EPS,
-    min_samples: int = DBSCAN_MIN_SAMPLES,
-) -> Optional[np.ndarray]:
-    """
-    Run DBSCAN on *points* excluding *exclude_mask* positions, then return the
-    array of **original** point indices that belong to the same cluster as *seed_idx*.
-    Returns None if the seed point is classified as noise (-1) or excluded.
+class BaseClustering(ABC):
+    name: str = "Unnamed Clustering"
 
-    Parameters
-    ----------
-    points       : (N, 3) array of all point coordinates
-    seed_idx     : index into *points* that seeds the target cluster
-    exclude_mask : boolean array of length N — True = skip this point
-    """
-    if exclude_mask[seed_idx]:
-        return None
+    def create_ui(self) -> QWidget:
+        """Create and return a QWidget containing the UI for this algorithm's parameters."""
+        return QWidget()
+        
+    def get_kwargs(self, avg_dist: float) -> dict:
+        """Read the UI parameters and return the kwargs needed for clustering."""
+        return {}
 
-    # Indices of the kept (non-excluded) points
-    kept_indices = np.where(~exclude_mask)[0]          # shape (M,)
-    kept_points  = points[kept_indices]                # shape (M, 3)
+    @abstractmethod
+    def cluster(
+        self,
+        points: np.ndarray,
+        seed_idx: int,
+        exclude_mask: np.ndarray,
+        **kwargs
+    ) -> Optional[np.ndarray]:
+        pass
 
-    db     = DBSCAN(eps=eps, min_samples=min_samples, n_jobs=-1).fit(kept_points)
-    labels = db.labels_                                # shape (M,)
+class RadiusGraphClustering(BaseClustering):
+    name = "Radius Graph (Recommended for Branches)"
 
-    # Which kept-index corresponds to our seed?
-    seed_kept_pos = np.searchsorted(kept_indices, seed_idx)
-    if seed_kept_pos >= len(kept_indices) or kept_indices[seed_kept_pos] != seed_idx:
-        return None   # seed somehow not in kept set
+    def create_ui(self) -> QWidget:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("Radius Mult:"))
+        self.spin_mult = QDoubleSpinBox()
+        self.spin_mult.setRange(0.1, 10.0)
+        self.spin_mult.setSingleStep(0.1)
+        self.spin_mult.setValue(2.5)
+        self.spin_mult.setStyleSheet("background: #16213e; color: #e0e0e0;")
+        layout.addWidget(self.spin_mult)
+        layout.addStretch()
+        return page
 
-    seed_label = labels[seed_kept_pos]
-    if seed_label == -1:
-        return None   # seed is noise
+    def get_kwargs(self, avg_dist: float) -> dict:
+        return {"eps": avg_dist * self.spin_mult.value()}
 
-    # Original indices of all points in the same cluster
-    cluster_orig_indices = kept_indices[labels == seed_label]
-    return cluster_orig_indices
+    def cluster(self, points: np.ndarray, seed_idx: int, exclude_mask: np.ndarray, **kwargs) -> Optional[np.ndarray]:
+        if exclude_mask[seed_idx]: return None
+        eps = kwargs.get("eps", DBSCAN_EPS)
+        kept_indices = np.where(~exclude_mask)[0]
+        kept_points  = points[kept_indices]
+        print(f"  [RadiusGraph] eps={eps:.5f}")
+        print(f"  [RadiusGraph] Building graph for {len(kept_points):,} points (after masking).")
+        graph = radius_neighbors_graph(kept_points, radius=eps, mode='connectivity', include_self=True, n_jobs=-1)
+        print(f"  [RadiusGraph] Finding connected components...")
+        n_components, labels = connected_components(csgraph=graph, directed=False, return_labels=True)
+        print(f"  [RadiusGraph] Found {n_components:,} independent components in the graph.")
+        # kept_indices is always sorted ascending (np.where on a boolean array guarantees this),
+        # so np.searchsorted is valid here. The guard on the next line catches any miss.
+        seed_kept_pos = np.searchsorted(kept_indices, seed_idx)
+        if seed_kept_pos >= len(kept_indices) or kept_indices[seed_kept_pos] != seed_idx: return None
+        seed_label = labels[seed_kept_pos]
+        result = kept_indices[labels == seed_label]
+        print(f"  [RadiusGraph] Extracted target component of size {len(result):,}.")
+        return result
+
+class DBSCANClustering(BaseClustering):
+    name = "DBSCAN (Legacy, strict radius)"
+
+    def create_ui(self) -> QWidget:
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("Eps Mult:"))
+        self.spin_mult = QDoubleSpinBox()
+        self.spin_mult.setRange(0.1, 10.0)
+        self.spin_mult.setSingleStep(0.1)
+        self.spin_mult.setValue(2.5)
+        self.spin_mult.setStyleSheet("background: #16213e; color: #e0e0e0;")
+        layout.addWidget(self.spin_mult)
+        layout.addSpacing(15)
+        layout.addWidget(QLabel("Min Samples:"))
+        self.spin_min_samples = QSpinBox()
+        self.spin_min_samples.setRange(1, 100)
+        self.spin_min_samples.setValue(10)
+        self.spin_min_samples.setStyleSheet("background: #16213e; color: #e0e0e0;")
+        layout.addWidget(self.spin_min_samples)
+        layout.addStretch()
+        return page
+
+    def get_kwargs(self, avg_dist: float) -> dict:
+        return {
+            "eps": avg_dist * self.spin_mult.value(),
+            "min_samples": self.spin_min_samples.value()
+        }
+
+    def cluster(self, points: np.ndarray, seed_idx: int, exclude_mask: np.ndarray, **kwargs) -> Optional[np.ndarray]:
+        if exclude_mask[seed_idx]: return None
+        eps = kwargs.get("eps", DBSCAN_EPS)
+        min_samples = kwargs.get("min_samples", DBSCAN_MIN_SAMPLES)
+        kept_indices = np.where(~exclude_mask)[0]
+        kept_points  = points[kept_indices]
+        print(f"  [DBSCAN] eps={eps:.5f}, min_samples={min_samples}")
+        print(f"  [DBSCAN] Running on {len(kept_points):,} points (after masking).")
+        db = DBSCAN(eps=eps, min_samples=min_samples, n_jobs=-1).fit(kept_points)
+        labels = db.labels_
+        # kept_indices is always sorted ascending (np.where on a boolean array guarantees this),
+        # so np.searchsorted is valid here. The guard on the next line catches any miss.
+        seed_kept_pos = np.searchsorted(kept_indices, seed_idx)
+        if seed_kept_pos >= len(kept_indices) or kept_indices[seed_kept_pos] != seed_idx: return None
+        seed_label = labels[seed_kept_pos]
+        if seed_label == -1: return None
+        result = kept_indices[labels == seed_label]
+        print(f"  [DBSCAN] Found cluster of size {len(result):,}.")
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -308,15 +413,18 @@ def review_cuboid(
     # Sphere marker at original pruning point
     max_ext = pcd.get_axis_aligned_bounding_box().get_max_extent()
     marker  = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.006, resolution=30)
-    verts   = np.asarray(marker.vertices)
-    vcols   = np.zeros_like(verts)
-    vcols[:, 0] = 1.0
-    vcols[:, 1] = 0.6 + np.random.uniform(-0.1, 0.1, len(verts))
-    vcols[:, 2] = np.random.uniform(0.0, 0.08, len(verts))
-    marker.vertex_colors = o3d.utility.Vector3dVector(vcols)
+    marker.paint_uniform_color([1.0, 0.6, 0.0])
     marker.compute_vertex_normals()
     marker.translate(position)
     vis.add_geometry(marker)
+
+    # Sphere marker at seed point
+    seed_coord = position + direction
+    seed_marker = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.006, resolution=30)
+    seed_marker.paint_uniform_color([0.0, 0.6, 1.0])
+    seed_marker.compute_vertex_normals()
+    seed_marker.translate(seed_coord)
+    vis.add_geometry(seed_marker)
 
     # Dynamic zoom based on cuboid vs cloud size
     pcd_ext  = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
@@ -352,7 +460,14 @@ def review_cuboid(
     vis.destroy_window()
 
     final_center = state["pos"].copy()
-    final_R      = np.column_stack((state["right"], state["up"], state["fwd"]))
+    
+    # Orthonormalize axes to correct for floating-point drift
+    fwd = state["fwd"] / np.linalg.norm(state["fwd"])
+    right = state["right"] - np.dot(state["right"], fwd) * fwd
+    right /= np.linalg.norm(right)
+    up = np.cross(fwd, right)
+    
+    final_R      = np.column_stack((right, up, fwd))
     return action[0], final_center, final_R
 
 
@@ -492,15 +607,11 @@ class ManageAnnotationsDialog(QDialog):
     def _populate_list(self):
         self._list.clear()
         for ann in self._annotations:
-            pt   = ann.get("pruning_point", {})
-            xyz  = pt.get("coordinates_xyz", [0, 0, 0])
             npts = ann.get("branch_point_count", "?")
             aid  = ann.get("annotation_id", "?")
             text = (
-                f"[{aid}]  Pruning @ ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})"
-                f"  |  {npts:,} branch pts" if isinstance(npts, int)
-                else f"[{aid}]  Pruning @ ({xyz[0]:.3f}, {xyz[1]:.3f}, {xyz[2]:.3f})"
-                f"  |  {npts} branch pts"
+                f"[{aid}]  {npts:,} branch pts" if isinstance(npts, int)
+                else f"[{aid}]  {npts} branch pts"
             )
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, aid)
@@ -567,6 +678,13 @@ class BranchAnnotationWindow(QMainWindow):
         # Dynamic clustering parameters (computed per-file)
         self.dbscan_eps:    float = DBSCAN_EPS
         self.cuboid_height: float = CUBOID_HEIGHT
+
+        # Instantiate all available clustering algorithms automatically
+        self._clustering_algos = [
+            cls() for cls in BaseClustering.__subclasses__()
+        ]
+        if not self._clustering_algos:
+            raise RuntimeError("No clustering algorithms found! Subclass BaseClustering.")
 
         self._build_ui()
 
@@ -638,6 +756,36 @@ class BranchAnnotationWindow(QMainWindow):
         list_layout.addWidget(self._file_list)
 
         root.addWidget(list_grp, stretch=1)
+
+        # Clustering algorithm selection and parameters
+        algo_grp = QGroupBox("Clustering Settings")
+        algo_layout = QVBoxLayout(algo_grp)
+        
+        # Algorithm Dropdown
+        combo_layout = QHBoxLayout()
+        self._combo_algo = QComboBox()
+        for algo in self._clustering_algos:
+            self._combo_algo.addItem(algo.name)
+            
+        self._combo_algo.setStyleSheet(
+            "QComboBox { background: #16213e; color: #e0e0e0; font-size: 11pt; padding: 4px; border: 1px solid #444; border-radius: 4px; }"
+            "QComboBox::drop-down { border: 0px; }"
+        )
+        combo_layout.addWidget(QLabel("Algorithm:"))
+        combo_layout.addWidget(self._combo_algo)
+        combo_layout.addStretch()
+        algo_layout.addLayout(combo_layout)
+        
+        # Dynamic Parameters Stack
+        self._stacked_params = QStackedWidget()
+        
+        for algo in self._clustering_algos:
+            self._stacked_params.addWidget(algo.create_ui())
+            
+        algo_layout.addWidget(self._stacked_params)
+        root.addWidget(algo_grp)
+        
+        self._combo_algo.currentIndexChanged.connect(self._stacked_params.setCurrentIndex)
 
         # Action buttons
         btn_row = QHBoxLayout()
@@ -817,10 +965,12 @@ class BranchAnnotationWindow(QMainWindow):
         # Calculate average point distance to set dynamic sizing
         distances = pcd.compute_nearest_neighbor_distance()
         if len(distances) > 0:
-            avg_dist = np.mean(distances)
-            self.dbscan_eps = float(avg_dist * 2.5)
-            self.cuboid_height = float(avg_dist * 1.5)
+            self.avg_dist = float(np.median(distances))  # median is robust to outlier/noise points; mean is not
+            print(f"[{ply_name}] Calculated avg point distance: {self.avg_dist:.5f}")
+            self.dbscan_eps = self.avg_dist * 2.5
+            self.cuboid_height = self.avg_dist * 1.5
         else:
+            self.avg_dist = DBSCAN_EPS / 2.5
             self.dbscan_eps = DBSCAN_EPS
             self.cuboid_height = CUBOID_HEIGHT
 
@@ -852,10 +1002,6 @@ class BranchAnnotationWindow(QMainWindow):
         ann_path = os.path.join(self._folder_path, f"{base_name}.json")
 
         file_data = {
-            "dbscan_eps":         self.dbscan_eps,
-            "dbscan_min_samples": DBSCAN_MIN_SAMPLES,
-            "cuboid_height":      self.cuboid_height,
-            "cuboid_side":        CUBOID_SIDE,
             "annotations":        self._annotations,
         }
 
@@ -899,10 +1045,9 @@ class BranchAnnotationWindow(QMainWindow):
         self._btn_manage.setEnabled(False)
 
         all_points = np.asarray(self._active_raw_pcd.points)   # (N, 3) float64
-        round_num  = len(self._annotations)
 
         while True:
-            round_num_display = round_num + 1
+            round_num_display = len(self._annotations) + 1
             n_done = len(self._annotations)
 
             # ------ Stage 1: point picking --------------------------------
@@ -964,8 +1109,12 @@ class BranchAnnotationWindow(QMainWindow):
             pruning_coord = all_points[pruning_idx].tolist()
             seed_coord    = all_points[seed_idx].tolist()
             direction     = np.array(seed_coord) - np.array(pruning_coord)
+            
+            print(f"  [Stage 1] Picked pruning point: ({pruning_coord[0]:.4f}, {pruning_coord[1]:.4f}, {pruning_coord[2]:.4f})")
+            print(f"  [Stage 1] Picked seed point: ({seed_coord[0]:.4f}, {seed_coord[1]:.4f}, {seed_coord[2]:.4f})")
+            print(f"  [Stage 1] Initial cut direction: ({direction[0]:.4f}, {direction[1]:.4f}, {direction[2]:.4f})")
 
-            if np.linalg.norm(direction) < 1e-9:
+            if np.linalg.norm(direction) < 1e-6:
                 QMessageBox.warning(
                     self, "Points Too Close",
                     "The two picked points are in the same position.\n\n"
@@ -975,6 +1124,11 @@ class BranchAnnotationWindow(QMainWindow):
 
             # ------ Stage 2 & 3 Loop -------------------------------------
             while True:
+                # Always refresh clustering parameters from the UI spinners at the
+                # start of each cuboid placement attempt (fixes stale params on skip path).
+                algo = self._clustering_algos[self._combo_algo.currentIndex()]
+                algo_kwargs = algo.get_kwargs(getattr(self, 'avg_dist', DBSCAN_EPS / 2.5))
+
                 cuboid_mesh = create_cuboid_mesh(np.array(pruning_coord), direction, height=self.cuboid_height)
 
                 self._lbl_status.setText(
@@ -994,16 +1148,40 @@ class BranchAnnotationWindow(QMainWindow):
                     QApplication.processEvents()
                     break
 
+                # Compute seed_sign to ensure Z points towards branch
+                normal_vec = cub_R[:, 2]
+                seed_vec = np.array(seed_coord) - cub_center
+                seed_sign = np.sign(np.dot(seed_vec, normal_vec))
+                
+                if seed_sign == 0:
+                    # Seed point lies exactly on the cut plane — it is impossible to determine
+                    # which side the branch is on, so clustering would use an arbitrary half-space.
+                    # Force the user to reposition the cuboid instead of silently recording bad data.
+                    QMessageBox.warning(
+                        self, "Seed Point On Cut Plane",
+                        "The branch seed point lies exactly on the cut plane.\n\n"
+                        "It is impossible to determine which side of the cut the branch is on, "
+                        "meaning the saved Z-axis direction would be arbitrary.\n\n"
+                        "Please reposition the cuboid so the seed point is clearly "
+                        "on the branch side of the cut.",
+                    )
+                    continue
+
                 if action == "skip":
-                    round_num += 1
                     
                     T_matrix = np.eye(4)
-                    T_matrix[:3, :3] = cub_R
+                    final_R = cub_R.copy()
+                    if seed_sign < 0:
+                        final_R[:, 1] = -final_R[:, 1]
+                        final_R[:, 2] = -final_R[:, 2]
+                    T_matrix[:3, :3] = final_R
                     T_matrix[:3, 3] = cub_center
+                    
+                    print(f"  [Transform] Final matrix computed. Translation: "
+                          f"({cub_center[0]:.4f}, {cub_center[1]:.4f}, {cub_center[2]:.4f})")
 
                     ann_entry = {
-                        "annotation_id":       round_num,
-                        "pruning_point_index": pruning_idx,
+                        "annotation_id":       len(self._annotations) + 1,
                         "transformation_matrix": T_matrix.tolist(),
                         "branch_point_count":  0,
                         "branch_point_indices": [],
@@ -1012,15 +1190,13 @@ class BranchAnnotationWindow(QMainWindow):
                     out_path = self._save_active_file_annotations()
 
                     msg = (
-                        f"✔  [{round_num}]  Pruning @ "
-                        f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
-                        f"Cluster skipped  →  saved."
+                        f"✔  [{len(self._annotations)}]  Cluster skipped  →  saved."
                     )
                     self._lbl_result.setText(msg)
                     QApplication.processEvents()
                     print(
-                        f"[Annotation {round_num}] "
-                        f"Pruning idx={pruning_idx}  Branch pts=0 (skipped)  "
+                        f"[Annotation {len(self._annotations)}] "
+                        f"Center=({cub_center[0]:.2f},{cub_center[1]:.2f},{cub_center[2]:.2f})  Branch pts=0 (skipped)  "
                         f"→ {out_path}"
                     )
                     break
@@ -1028,34 +1204,32 @@ class BranchAnnotationWindow(QMainWindow):
                 # action == "confirm"
                 # ------ Clustering after confirmation -----------------------
                 self._lbl_status.setText(
-                    f"[Round {round_num_display}]  Running DBSCAN clustering…"
+                    f"[Round {round_num_display}]  Running {algo.name.split(' ')[0]} clustering…"
                 )
                 QApplication.processEvents()
 
                 inside_mask = points_inside_cuboid(all_points, cub_center, cub_R, height=self.cuboid_height)
-                
-                # Exclude the entire half-space opposite to the seed point
-                normal_vec = cub_R[:, 2] # The Z-axis of the cuboid is the cut-plane normal
-                seed_vec = np.array(seed_coord) - cub_center
-                seed_sign = np.sign(np.dot(seed_vec, normal_vec))
-                if seed_sign == 0:
-                    seed_sign = 1.0
-                
+
                 points_vec = all_points - cub_center
                 points_sign = np.sign(np.dot(points_vec, normal_vec))
-                
-                # Mask points that are strictly on the wrong side of the plane
-                wrong_half_mask = (points_sign != seed_sign) & (points_sign != 0)
+
+                # Exclude points on the wrong side OR exactly on the cut plane.
+                # Using <= 0 (instead of < 0) also removes on-plane points (sign == 0),
+                # preventing them from bleeding across the cut into the cluster.
+                wrong_half_mask = (points_sign * seed_sign <= 0)
                 combined_mask = inside_mask | wrong_half_mask
 
-                cluster_idxs = cluster_from_seed(
-                    all_points, seed_idx, exclude_mask=combined_mask, eps=self.dbscan_eps
+                print(f"  [Stage 2] Cuboid applied. Masked {np.sum(combined_mask):,} points "
+                      f"({np.sum(inside_mask):,} inside cuboid, {np.sum(wrong_half_mask):,} on wrong side/plane).")
+
+                cluster_idxs = algo.cluster(
+                    all_points, seed_idx, exclude_mask=combined_mask, **algo_kwargs
                 )
 
                 if cluster_idxs is None:
                     QMessageBox.warning(
                         self, "Clustering Failed",
-                        "The seed point (2nd pick) ended up as a DBSCAN noise point after the "
+                        "The seed point (2nd pick) ended up as a noise point after the "
                         "cuboid cut, or is inside the cuboid.\n\n"
                         "Try repositioning the cuboid so it doesn't exclude the seed point, "
                         "or pick a different seed point closer to the branch centre.\n\n"
@@ -1083,16 +1257,20 @@ class BranchAnnotationWindow(QMainWindow):
                     )
                     QApplication.processEvents()
                     break
-
-                round_num += 1
                 
                 T_matrix = np.eye(4)
-                T_matrix[:3, :3] = cub_R
+                final_R = cub_R.copy()
+                if seed_sign < 0:
+                    final_R[:, 1] = -final_R[:, 1]
+                    final_R[:, 2] = -final_R[:, 2]
+                T_matrix[:3, :3] = final_R
                 T_matrix[:3, 3] = cub_center
+                
+                print(f"  [Transform] Final matrix computed. Translation: "
+                      f"({cub_center[0]:.4f}, {cub_center[1]:.4f}, {cub_center[2]:.4f})")
 
                 ann_entry = {
-                    "annotation_id":       round_num,
-                    "pruning_point_index": pruning_idx,
+                    "annotation_id":       len(self._annotations) + 1,
                     "transformation_matrix": T_matrix.tolist(),
                     "branch_point_count":  int(len(cluster_idxs)),
                     "branch_point_indices": cluster_idxs.tolist(),
@@ -1105,15 +1283,13 @@ class BranchAnnotationWindow(QMainWindow):
                 out_path = self._save_active_file_annotations()
 
                 msg = (
-                    f"✔  [{round_num}]  Pruning @ "
-                    f"({pruning_coord[0]:.3f}, {pruning_coord[1]:.3f}, {pruning_coord[2]:.3f})  |  "
-                    f"{len(cluster_idxs):,} branch pts detected  →  saved."
+                    f"✔  [{len(self._annotations)}]  {len(cluster_idxs):,} branch pts detected  →  saved."
                 )
                 self._lbl_result.setText(msg)
                 QApplication.processEvents()
                 print(
-                    f"[Annotation {round_num}] "
-                    f"Pruning idx={pruning_idx}  Branch pts={len(cluster_idxs):,}  "
+                    f"[Annotation {len(self._annotations)}] "
+                    f"Center=({cub_center[0]:.2f},{cub_center[1]:.2f},{cub_center[2]:.2f})  Branch pts={len(cluster_idxs):,}  "
                     f"→ {out_path}"
                 )
                 break
@@ -1155,6 +1331,17 @@ class BranchAnnotationWindow(QMainWindow):
                 # Delete the JSON file if it exists
                 if os.path.exists(ann_path):
                     os.remove(ann_path)
+
+            # If the managed file is currently the active annotation session, sync
+            # the in-memory state to match the freshly saved JSON. Without this,
+            # annotation IDs and annotated-point-index sets become stale after a
+            # deletion + re-number, breaking traceability for the current session.
+            if ply_name == self._active_ply_name:
+                self._annotations = list(remaining)
+                self._annotated_point_indices = set()
+                for ann in self._annotations:
+                    for idx in ann.get("branch_point_indices", []):
+                        self._annotated_point_indices.add(int(idx))
 
             n_remaining = len(remaining)
             n_removed   = len(anns) - n_remaining
