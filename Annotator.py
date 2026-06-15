@@ -104,7 +104,8 @@ from PyQt5.QtWidgets import (
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QGroupBox, QMessageBox, QProgressBar,
     QListWidget, QListWidgetItem, QDialog,
-    QAbstractItemView, QFrame, QComboBox, QDoubleSpinBox, QSpinBox, QStackedWidget
+    QAbstractItemView, QFrame, QComboBox, QDoubleSpinBox, QSpinBox, QStackedWidget,
+    QScrollArea, QSizePolicy
 )
 
 # ---------------------------------------------------------------------------
@@ -673,7 +674,7 @@ class BranchAnnotationWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Annotator")
         self.setGeometry(100, 100, 860, 660)
-        self.setFixedSize(860, 660)
+        self.setMinimumSize(860, 660)
 
         self._folder_path: str = ""
         self._ply_files:   List[str] = []          # just basenames
@@ -736,8 +737,16 @@ class BranchAnnotationWindow(QMainWindow):
             "• C = Accept cluster & save | X = Reject cluster & reposition cuboid"
         )
         instructions.setWordWrap(True)
-        instructions.setStyleSheet("color: #aaa; font-size: 10pt;")
-        root.addWidget(instructions)
+        instructions.setStyleSheet("color: #aaa; font-size: 10pt; background: transparent;")
+
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setWidget(instructions)
+        scroll_area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        scroll_area.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        scroll_area.setMaximumHeight(180)
+
+        root.addWidget(scroll_area)
 
         sep = QFrame(); sep.setFrameShape(QFrame.HLine); sep.setStyleSheet("color: #333;")
         root.addWidget(sep)
@@ -1415,7 +1424,7 @@ def main():
     if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
         win._load_folder(sys.argv[1])
 
-    win.show()
+    win.showMaximized()
     sys.exit(app.exec_())
 
 
