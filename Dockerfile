@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libx11-xcb1 \
     libdbus-1-3 \
     libfontconfig1 \
+    fonts-noto-color-emoji \
     curl \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*

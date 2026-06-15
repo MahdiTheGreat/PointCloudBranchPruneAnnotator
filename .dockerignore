@@ -28,3 +28,8 @@ build_windows.bat
 dist/
 build/
 *.spec
+
+# ── Data folders (do not copy dataset into image) ────────────────────────────
+Archive/
+example_data/
+scratch/

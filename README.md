@@ -7,10 +7,16 @@ It is a modified, modernized version of the original annotation tool from the pa
 
 ---
 
-## Single-Script Architecture
+## Toolkit Architecture
 
 ### `Annotator.py` — Interactive Annotation App
-The main GUI application. Select a dataset folder, pick which PLY files to annotate, pilot a virtual gripper to confirm pruning poses, and save structured annotations to per-file JSON files. Supports viewing, editing, and deleting annotations per file. Clustering is performed on-the-fly per annotation, so no pre-clustering step is required.
+The main GUI application for pruning point annotations. Select a dataset folder, pick which PLY files to annotate, pilot a virtual gripper to confirm pruning poses, and save structured annotations to per-file JSON files. Supports viewing, editing, and deleting annotations per file. Clustering is performed on-the-fly per annotation, so no pre-clustering step is required.
+
+### `SceneLabeler.py` — Scene Labeling App
+A standalone tool designed specifically for assigning high-level categories (e.g., "Grass", "Artifact") to entire `.ply` scenes. It recursively traverses target folders (`Filtered__noGrass`), discovers all `.ply` files, and allows extremely rapid keyboard-driven labeling. All scene-level labels are centralized in a single `scene_labels.json` file.
+
+### `scratch/verify_labels.py` — Verification Script
+A utility script that randomly samples 20 labeled scenes from `scene_labels.json` and plays them back in a 3D viewer, clearly displaying the assigned label so you can manually verify your dataset.
 
 ---
 
@@ -105,6 +111,23 @@ If a folder path is provided as a command-line argument it is loaded immediately
 7. **Review Cluster (Stage 3)**: If confirmed in Stage 2, the cluster is displayed in orange.
    - Press **C** to accept the cluster and save the annotation.
    - Press **X** to reject the cluster and return to Stage 2 to reposition the cuboid.
+
+---
+
+## Scene Labeler Workflow
+
+1. **Browse Folder**: Run `uv run python SceneLabeler.py` and select the dataset root folder (e.g., `Archive`).
+2. **File List**: The app scans for all `.ply` files inside folders named `Filtered__noGrass` and displays them.
+3. **Open Viewer**: Double-click a file (or press `Enter`) to open the 3D Viewer.
+4. **Assign Labels**:
+   - `G` — Grass
+   - `A` or `Enter` — Artifact
+   - `B` — Both
+   - `N` — None
+   - `S` — Skip to next file
+   - `Q` — Quit the viewer
+5. **Fast GUI Labeling**: If you know the label from the filename, use the on-screen buttons or the identical keyboard shortcuts directly in the main GUI to skip the 3D viewer. Use `U` to jump to the next unlabeled file.
+6. **Persistence**: The camera angle is saved between scenes, and all labels are automatically saved using relative paths into `scene_labels.json` in the root folder. You can also export to CSV.
 
 ---
 

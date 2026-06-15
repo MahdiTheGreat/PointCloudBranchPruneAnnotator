@@ -3,17 +3,27 @@
 #  run_docker.sh  —  Build and launch PointCloudBranchPruneAnnotator in Docker
 #
 #  Usage:
-#    ./run_docker.sh [path/to/dataset]
+#    ./run_docker.sh <SCRIPT_TO_RUN> [path/to/dataset]
 #
-#  If no path is provided, it defaults to the 'example_data' folder.
+#  Examples:
+#    ./run_docker.sh Annotator.py
+#    ./run_docker.sh SceneLabeler.py ./Archive
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 IMAGE_NAME="branch-clustering-app"
 CONTAINER_NAME="branch-annotator"
 
+if [ "$#" -lt 1 ]; then
+    echo "Usage: ./run_docker.sh <SCRIPT_TO_RUN> [path/to/dataset]"
+    echo "Example: ./run_docker.sh SceneLabeler.py ./Archive"
+    exit 1
+fi
+
+SCRIPT_TO_RUN="$1"
+
 # ── Determine Dataset Path ───────────────────────────────────────────────────
-DATA_DIR="${1:-$(pwd)/example_data}"
+DATA_DIR="${2:-$(pwd)/example_data}"
 
 # Convert to absolute path if it's relative
 if [[ "$DATA_DIR" != /* ]]; then
@@ -62,7 +72,7 @@ docker run --rm \
     $([ -d /dev/dri ] && echo "--device /dev/dri" || true) \
     \
     "${IMAGE_NAME}" \
-    python Annotator.py /data
+    python "${SCRIPT_TO_RUN}" /data
 
 # ── Revoke X11 access ────────────────────────────────────────────────────────
 xhost -local:docker > /dev/null 2>&1
