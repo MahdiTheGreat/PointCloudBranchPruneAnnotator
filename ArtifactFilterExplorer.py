@@ -1,0 +1,862 @@
+"""
+artifact_filter_explorer.py
+===========================
+A PyQt5 tool to browse artifact-labeled point clouds from scene_labels.json,
+apply modular flying-pixel / outlier filters, and compare results side-by-side
+in Open3D.
+
+How to add a new filter
+-----------------------
+1. Create a subclass of ``FilterBase`` anywhere below the "FILTER REGISTRY" comment.
+2. Give it a ``NAME`` class attribute (shown in the dropdown).
+3. Implement ``params()`` -> list[ParamDef]  (the sliders/spinboxes to expose in UI).
+4. Implement ``apply(pcd, param_values)`` -> open3d.geometry.PointCloud.
+5. The filter will appear automatically in the dropdown at startup.
+"""
+
+import sys
+import os
+import json
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Optional
+
+import numpy as np
+import open3d as o3d
+
+# Force X11 on Linux/Wayland
+if sys.platform.startswith("linux"):
+    os.environ["QT_QPA_PLATFORM"] = "xcb"
+    os.environ["XDG_SESSION_TYPE"] = "x11"
+    os.environ["GDK_BACKEND"] = "x11"
+    if "WAYLAND_DISPLAY" in os.environ:
+        del os.environ["WAYLAND_DISPLAY"]
+
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
+from PyQt5.QtGui import QFont, QColor
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QLabel, QPushButton,
+    QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
+    QGroupBox, QComboBox, QDoubleSpinBox, QSpinBox,
+    QListWidget, QListWidgetItem, QAbstractItemView,
+    QProgressBar, QSplitter, QFrame, QScrollArea,
+    QMessageBox, QSizePolicy, QCheckBox
+)
+
+
+# ---------------------------------------------------------------------------
+# Filter Framework
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ParamDef:
+    """Describes one tuneable parameter exposed in the UI."""
+    name: str           # Display label
+    key: str            # Internal key used in param_values dict
+    min_val: float
+    max_val: float
+    default: float
+    step: float
+    is_int: bool = False   # If True, renders as QSpinBox
+
+
+class FilterBase(ABC):
+    """Abstract base class for all point-cloud filters."""
+    NAME: str = "Unnamed Filter"
+
+    @abstractmethod
+    def params(self) -> list[ParamDef]:
+        """Return the list of tunable parameters for this filter."""
+
+    @abstractmethod
+    def apply(self, pcd: o3d.geometry.PointCloud, param_values: dict[str, Any]) -> o3d.geometry.PointCloud:
+        """
+        Apply the filter to *pcd* and return the cleaned point cloud.
+        Must NOT modify pcd in-place; return a new object.
+        """
+
+    def description(self) -> str:
+        """Optional plain-text description shown in the UI."""
+        return ""
+
+
+# ---------------------------------------------------------------------------
+# FILTER REGISTRY  –  add your filter classes below this line
+# ---------------------------------------------------------------------------
+
+class ShadowPointsFilter(FilterBase):
+    """
+    Shadow Points Filter (Viewpoint/Normal based)
+    ---------------------------------------------
+    Removes "flying pixels" by analyzing the angle between the surface normal
+    and the viewing ray (line of sight from camera to point).
+
+    The core criterion (matching libpointmatcher exactly):
+        |cos(theta)| >= sin(eps)
+    where theta is the angle between the surface normal n_hat and the
+    normalized viewing ray v_hat, and eps is the half-width of the
+    perpendicular band that is considered artifact.
+
+    Flying pixels lie on surfaces that stretch radially away from the camera,
+    so their normals are nearly perpendicular to the viewing ray (theta ~ 90°,
+    |cos(theta)| ~ 0).  Real surfaces face the camera, so their normals are
+    nearly parallel/anti-parallel to the ray (theta ~ 0° or 180°,
+    |cos(theta)| ~ 1).
+    """
+    NAME = "Shadow Points Filter (Angle-based)"
+
+    def params(self) -> list[ParamDef]:
+        return [
+            ParamDef("KNN for Normals", "knn",
+                     min_val=5, max_val=100, default=30, step=1, is_int=True),
+            # eps: half-width (in degrees) of the perpendicular band that is
+            # treated as artifact and removed.  A value of 10° removes all
+            # points whose normal is within 10° of being exactly perpendicular
+            # to the camera ray, i.e. the band 80° – 100° is cut.
+            ParamDef("Removal Zone Half-Width ε (deg)", "threshold_deg",
+                     min_val=0.1, max_val=45.0, default=10.0, step=0.1),
+            ParamDef("Min Origin Distance (m) [0 = Auto]", "min_origin_dist",
+                     min_val=0.0, max_val=2.0, default=0.0, step=0.05),
+            ParamDef("Auto-Detect Peak Threshold (%)", "auto_peak_pct",
+                     min_val=0.1, max_val=10.0, default=1.0, step=0.1),
+            ParamDef("Auto-Detect Safety Buffer (m)", "auto_buffer_m",
+                     min_val=0.0, max_val=1.0, default=0.15, step=0.05),
+            ParamDef("Auto-Detect Bin Size (m)", "auto_bin_size",
+                     min_val=0.01, max_val=0.5, default=0.05, step=0.01),
+        ]
+
+    def description(self) -> str:
+        return (
+            "Removes flying pixels by comparing each point\'s surface normal "
+            "to the camera viewing ray from the origin (0,0,0). "
+            "Points are kept when |cos(θ)| ≥ sin(ε), where θ is the "
+            "normal-to-ray angle and ε is the Removal Zone Half-Width. "
+            "A larger ε removes a wider band around the perpendicular (90°)."
+        )
+
+    def apply(self, pcd: o3d.geometry.PointCloud, p: dict) -> o3d.geometry.PointCloud:
+        import numpy as np
+
+        # --- 1. Estimate normals on a working copy ---
+        # We need a copy so that estimated normals don\'t mutate the caller\'s
+        # object.  We use select_by_index(all) which always produces an
+        # independent PointCloud (deep copy of the geometry).
+        all_idx = list(range(len(pcd.points)))
+        work = pcd.select_by_index(all_idx)
+        work.estimate_normals(
+            search_param=o3d.geometry.KDTreeSearchParamKNN(knn=int(p["knn"]))
+        )
+
+        # --- 2. Orient normals to face the camera at the origin ---
+        # After estimate_normals the sign of each normal is arbitrary.
+        # orient_normals_towards_camera_location flips each normal so that
+        # dot(n, camera - point) > 0, i.e. normals consistently face the sensor.
+        work.orient_normals_towards_camera_location(np.array([0.0, 0.0, 0.0]))
+
+        pts     = np.asarray(work.points)    # (N, 3)
+        normals = np.asarray(work.normals)   # (N, 3), unit vectors
+
+        # --- 3. Build normalised viewing rays v_hat = p / ||p|| ---
+        # Each ray goes from the camera origin (0,0,0) toward the point.
+        lengths = np.linalg.norm(pts, axis=1, keepdims=True)  # (N, 1)
+        # Guard against the degenerate point exactly at the origin.
+        lengths = np.where(lengths == 0.0, 1e-9, lengths)
+        v_hat = pts / lengths                                  # (N, 3), unit
+
+        # --- 4. Compute |cos(theta)| = |n_hat . v_hat| ---
+        # Both vectors are unit-length, so the dot product IS the cosine.
+        # The absolute value handles the ambiguity in normal orientation that
+        # remains even after orient_normals_towards_camera_location (normals on
+        # back-faces of thin objects may still be flipped).
+        cos_theta = np.abs(np.einsum("ij,ij->i", normals, v_hat))  # (N,)
+
+        # --- 5. Apply threshold: keep where |cos(theta)| >= sin(eps) ---
+        # Equivalently: keep points whose normal is more than eps degrees away
+        # from being perpendicular to the viewing ray.
+        # sin(eps) maps the degree parameter into the cosine domain because:
+        #   |cos(theta)| >= sin(eps)  <=>  |theta - 90°| >= eps
+        eps_rad   = np.radians(p["threshold_deg"])
+        threshold = np.sin(eps_rad)                             # scalar in [0, 1]
+
+        # --- 6. Combine angle threshold with minimum origin distance ---
+        # Any point too close to the sensor is internal reflection/noise.
+        # If set to exactly 0.0, we automatically calculate the start of the branch.
+        min_origin_dist = float(p.get("min_origin_dist", 0.0))
+        
+        if min_origin_dist == 0.0 and len(lengths) > 0:
+            max_len = float(np.max(lengths))
+            if max_len > 0:
+                # Create a depth histogram
+                bin_size = float(p.get("auto_bin_size", 0.05))
+                num_bins = max(10, int(max_len / bin_size))
+                hist, bin_edges = np.histogram(lengths, bins=num_bins)
+                
+                # The tree is the first huge cluster. Look for the first bin
+                # containing the requested percentage of total points.
+                peak_pct = p.get("auto_peak_pct", 1.0)
+                threshold_count = len(lengths) * (peak_pct / 100.0)
+                dense_bins = np.where(hist > threshold_count)[0]
+                if len(dense_bins) > 0:
+                    # Set the cutoff with the requested safety buffer
+                    buffer_m = float(p.get("auto_buffer_m", 0.15))
+                    min_origin_dist = max(0.0, float(bin_edges[dense_bins[0]]) - buffer_m)
+
+        keep = np.where((cos_theta >= threshold) & (lengths.flatten() >= min_origin_dist))[0]
+        return work.select_by_index(keep)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Auto-discover all FilterBase subclasses
+# ---------------------------------------------------------------------------
+
+def _discover_filters() -> list[FilterBase]:
+    """Return one instance of every FilterBase subclass defined above."""
+    def _all_subclasses(cls):
+        result = []
+        for sub in cls.__subclasses__():
+            result.append(sub)
+            result.extend(_all_subclasses(sub))
+        return result
+    return [cls() for cls in _all_subclasses(FilterBase)]
+
+
+FILTERS: list[FilterBase] = _discover_filters()
+
+
+# ---------------------------------------------------------------------------
+# Background worker thread for filter application
+# ---------------------------------------------------------------------------
+
+class FilterWorker(QThread):
+    finished = pyqtSignal(object, object, int, int)  # orig_pcd, filtered_pcd, orig_n, filt_n
+    error = pyqtSignal(str)
+
+    def __init__(self, pcd_path: str, filt: FilterBase, param_values: dict):
+        super().__init__()
+        self.pcd_path = pcd_path
+        self.filt = filt
+        self.param_values = param_values
+
+    def run(self):
+        try:
+            pcd = o3d.io.read_point_cloud(self.pcd_path)
+            if not pcd.has_points():
+                self.error.emit("Point cloud is empty or could not be loaded.")
+                return
+            orig_n = len(pcd.points)
+            filtered = self.filt.apply(pcd, self.param_values)
+            filt_n = len(filtered.points)
+            self.finished.emit(pcd, filtered, orig_n, filt_n)
+        except Exception as e:
+            self.error.emit(str(e))
+
+
+# ---------------------------------------------------------------------------
+# Open3D viewer helpers
+# ---------------------------------------------------------------------------
+
+def _colorize(pcd: o3d.geometry.PointCloud, color: list) -> o3d.geometry.PointCloud:
+    """Return a copy of pcd with a uniform color."""
+    c = o3d.geometry.PointCloud(pcd)
+    c.paint_uniform_color(color)
+    return c
+
+
+def show_comparison(orig_pcd: o3d.geometry.PointCloud,
+                    filtered_pcd: o3d.geometry.PointCloud,
+                    title_orig: str = "Original",
+                    title_filtered: str = "Filtered"):
+    """
+    Open a single Open3D window displaying the original (red removed, green kept)
+    and the clean filtered result shifted to the right.
+    """
+    orig_pts = set(map(tuple, np.asarray(orig_pcd.points).tolist()))
+    filt_pts = set(map(tuple, np.asarray(filtered_pcd.points).tolist()))
+    removed_indices = [
+        i for i, pt in enumerate(np.asarray(orig_pcd.points))
+        if tuple(pt.tolist()) not in filt_pts
+    ]
+    kept_indices = [
+        i for i, pt in enumerate(np.asarray(orig_pcd.points))
+        if tuple(pt.tolist()) in filt_pts
+    ]
+
+    # Build coloured overlay: kept=green, removed=red
+    overlay = o3d.geometry.PointCloud()
+    all_pts = np.asarray(orig_pcd.points)
+    colors = np.zeros((len(all_pts), 3))
+    colors[kept_indices] = [0.2, 0.9, 0.3]    # green
+    colors[removed_indices] = [0.95, 0.2, 0.2] # red
+    overlay.points = orig_pcd.points
+    overlay.colors = o3d.utility.Vector3dVector(colors)
+
+    filtered_colored = _colorize(filtered_pcd, [0.2, 0.7, 1.0])  # cyan
+
+    # Shift the filtered point cloud to the right to display side-by-side
+    bbox = orig_pcd.get_axis_aligned_bounding_box()
+    extent = bbox.get_extent()
+    shift_x = extent[0] * 1.5 if extent[0] > 0.0 else 1.0
+    filtered_colored.translate([shift_x, 0, 0])
+
+    vis = o3d.visualization.Visualizer()
+    vis.create_window(window_name=f"Comparison: Left = Overlay (green=kept, red=removed), Right = Result", width=1200, height=680)
+    vis.add_geometry(overlay)
+    vis.add_geometry(filtered_colored)
+    opt = vis.get_render_option()
+    opt.point_size = 2.0
+    opt.background_color = [0.06, 0.06, 0.10]
+    vis.run()
+    vis.destroy_window()
+
+
+def show_single(pcd: o3d.geometry.PointCloud, title: str = "Point Cloud"):
+    vis = o3d.visualization.Visualizer()
+    vis.create_window(window_name=title, width=1100, height=720)
+    vis.add_geometry(pcd)
+    opt = vis.get_render_option()
+    opt.point_size = 2.0
+    opt.background_color = [0.06, 0.06, 0.10]
+    vis.run()
+    vis.destroy_window()
+
+
+# ---------------------------------------------------------------------------
+# Parameter widget builder
+# ---------------------------------------------------------------------------
+
+class ParamWidget(QWidget):
+    """Renders a list of ParamDef objects as labelled spinboxes."""
+
+    def __init__(self, param_defs: list[ParamDef], parent=None):
+        super().__init__(parent)
+        self._defs = param_defs
+        self._widgets: dict[str, QDoubleSpinBox | QSpinBox] = {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        if not param_defs:
+            layout.addWidget(QLabel("No parameters."))
+            return
+
+        for p in param_defs:
+            row = QHBoxLayout()
+            lbl = QLabel(p.name + ":")
+            lbl.setFixedWidth(200)
+            lbl.setStyleSheet("color: #ccc;")
+            row.addWidget(lbl)
+
+            if p.is_int:
+                sb = QSpinBox()
+                sb.setRange(int(p.min_val), int(p.max_val))
+                sb.setValue(int(p.default))
+                sb.setSingleStep(int(p.step))
+            else:
+                sb = QDoubleSpinBox()
+                sb.setRange(p.min_val, p.max_val)
+                sb.setValue(p.default)
+                sb.setSingleStep(p.step)
+                sb.setDecimals(3)
+
+            sb.setFixedWidth(100)
+            sb.setStyleSheet(
+                "QDoubleSpinBox, QSpinBox { background:#1e2a3a; color:#e0e0e0; "
+                "border:1px solid #445; border-radius:3px; padding:2px 4px; }"
+            )
+            row.addWidget(sb)
+            row.addStretch()
+            layout.addLayout(row)
+            self._widgets[p.key] = sb
+
+        layout.addStretch()
+
+    def get_values(self) -> dict[str, Any]:
+        return {key: w.value() for key, w in self._widgets.items()}
+
+    def reset_defaults(self):
+        for p in self._defs:
+            w = self._widgets.get(p.key)
+            if w:
+                if isinstance(w, QSpinBox):
+                    w.setValue(int(p.default))
+                else:
+                    w.setValue(p.default)
+
+
+# ---------------------------------------------------------------------------
+# Main Window
+# ---------------------------------------------------------------------------
+
+DARK_STYLE = """
+QMainWindow, QWidget { background-color: #12151e; color: #dde0e8; }
+QGroupBox {
+    color: #a0b0cc;
+    font-weight: bold;
+    border: 1px solid #2a3550;
+    border-radius: 6px;
+    margin-top: 12px;
+    padding-top: 6px;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
+}
+QPushButton {
+    background-color: #1e2d45;
+    color: #c8d8f0;
+    border: 1px solid #2e4060;
+    border-radius: 5px;
+    padding: 6px 12px;
+    font-size: 10pt;
+}
+QPushButton:hover   { background-color: #253855; border-color: #4a7abf; }
+QPushButton:pressed { background-color: #162235; }
+QPushButton:disabled { color: #555; border-color: #2a3550; }
+QListWidget {
+    background: #0e1520;
+    color: #c0ccdd;
+    border: 1px solid #2a3550;
+    border-radius: 4px;
+    font-size: 10pt;
+}
+QListWidget::item:selected { background: #1a3a6a; color: #ffffff; }
+QListWidget::item:hover    { background: #162035; }
+QComboBox {
+    background: #1e2d45;
+    color: #c8d8f0;
+    border: 1px solid #2e4060;
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 10pt;
+}
+QComboBox::drop-down { border: none; }
+QComboBox QAbstractItemView {
+    background: #1a2840;
+    color: #c8d8f0;
+    selection-background-color: #1a3a6a;
+}
+QProgressBar {
+    border: 1px solid #2a3550;
+    border-radius: 4px;
+    text-align: center;
+    color: white;
+    background: #0e1520;
+}
+QProgressBar::chunk { background-color: #1a5abf; border-radius: 3px; }
+QScrollArea { border: none; }
+QLabel { color: #c0ccdd; }
+QFrame[frameShape="4"],
+QFrame[frameShape="5"] { color: #2a3550; }
+"""
+
+
+class ArtifactFilterExplorer(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("Artifact Filter Explorer")
+        self.setMinimumSize(1100, 720)
+        self.resize(1280, 820)
+
+        self._archive_root: str = ""
+        self._artifact_files: list[str] = []   # absolute paths
+        self._current_pcd_path: Optional[str] = None
+        self._orig_pcd: Optional[o3d.geometry.PointCloud] = None
+        self._filtered_pcd: Optional[o3d.geometry.PointCloud] = None
+        self._worker: Optional[FilterWorker] = None
+        self._param_widget: Optional[ParamWidget] = None
+
+        self._build_ui()
+        self.setStyleSheet(DARK_STYLE)
+
+    # ------------------------------------------------------------------
+    # UI Construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self):
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setSpacing(10)
+        root.setContentsMargins(14, 14, 14, 14)
+
+        # ── Title bar ─────────────────────────────────────────────────
+        title_row = QHBoxLayout()
+        lbl_title = QLabel("Artifact Filter Explorer")
+        lbl_title.setFont(QFont("Segoe UI", 16, QFont.Bold))
+        lbl_title.setStyleSheet("color: #4a9eff; letter-spacing: 1px;")
+        title_row.addWidget(lbl_title)
+        title_row.addStretch()
+        self._lbl_stats = QLabel("No archive loaded")
+        self._lbl_stats.setStyleSheet("color: #667; font-size: 9pt;")
+        title_row.addWidget(self._lbl_stats)
+        root.addLayout(title_row)
+
+        # ── Archive selection ──────────────────────────────────────────
+        arc_grp = QGroupBox("Archive")
+        arc_row = QHBoxLayout(arc_grp)
+        self._lbl_archive = QLabel("No archive selected — click Browse to load scene_labels.json")
+        self._lbl_archive.setStyleSheet("color: #778;")
+        arc_row.addWidget(self._lbl_archive, stretch=1)
+        btn_browse = QPushButton("Browse Archive…")
+        btn_browse.setFixedWidth(140)
+        btn_browse.clicked.connect(self._browse_archive)
+        arc_row.addWidget(btn_browse)
+        root.addWidget(arc_grp)
+
+        # ── Main split ────────────────────────────────────────────────
+        splitter = QSplitter(Qt.Horizontal)
+        root.addWidget(splitter, stretch=1)
+
+        # Left: file list
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+
+        file_grp = QGroupBox("Artifact Files  (from scene_labels.json)")
+        file_lay = QVBoxLayout(file_grp)
+
+        self._filter_check = QCheckBox("Show only 'artifact' (hide grass+artifact)")
+        self._filter_check.setChecked(False)
+        self._filter_check.setStyleSheet("color:#aab; font-size:9pt;")
+        self._filter_check.toggled.connect(self._populate_file_list)
+        file_lay.addWidget(self._filter_check)
+
+        self._file_list = QListWidget()
+        self._file_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._file_list.currentItemChanged.connect(self._on_file_selected)
+        file_lay.addWidget(self._file_list)
+        left_lay.addWidget(file_grp)
+
+        splitter.addWidget(left)
+
+        # Right panel
+        right = QWidget()
+        right_lay = QVBoxLayout(right)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(10)
+
+        # ── Filter selection ───────────────────────────────────────────
+        filt_grp = QGroupBox("Filter Method")
+        filt_lay = QVBoxLayout(filt_grp)
+
+        combo_row = QHBoxLayout()
+        lbl_combo = QLabel("Method:")
+        lbl_combo.setFixedWidth(60)
+        combo_row.addWidget(lbl_combo)
+        self._combo = QComboBox()
+        for f in FILTERS:
+            self._combo.addItem(f.NAME)
+        self._combo.currentIndexChanged.connect(self._on_filter_changed)
+        combo_row.addWidget(self._combo, stretch=1)
+        filt_lay.addLayout(combo_row)
+
+        self._lbl_desc = QLabel("")
+        self._lbl_desc.setWordWrap(True)
+        self._lbl_desc.setStyleSheet(
+            "color:#8aafdf; font-size:9pt; padding:4px 0;"
+        )
+        filt_lay.addWidget(self._lbl_desc)
+
+        right_lay.addWidget(filt_grp)
+
+        # ── Parameters ────────────────────────────────────────────────
+        param_grp = QGroupBox("Parameters")
+        self._param_outer = QVBoxLayout(param_grp)
+        self._param_outer.setContentsMargins(8, 8, 8, 8)
+        right_lay.addWidget(param_grp)
+
+        btn_reset = QPushButton("Reset to Defaults")
+        btn_reset.setFixedWidth(140)
+        btn_reset.clicked.connect(self._reset_params)
+        self._param_outer.addWidget(btn_reset, alignment=Qt.AlignRight)
+
+        # ── File info ─────────────────────────────────────────────────
+        info_grp = QGroupBox("Selected File")
+        info_lay = QVBoxLayout(info_grp)
+        self._lbl_file = QLabel("—")
+        self._lbl_file.setWordWrap(True)
+        self._lbl_file.setStyleSheet("color:#b0c4de;")
+        info_lay.addWidget(self._lbl_file)
+        self._lbl_point_counts = QLabel("")
+        self._lbl_point_counts.setStyleSheet("color:#5a9; font-size:9pt;")
+        info_lay.addWidget(self._lbl_point_counts)
+        right_lay.addWidget(info_grp)
+
+        # ── Action buttons ────────────────────────────────────────────
+        btn_grp = QGroupBox("Actions")
+        btn_lay = QVBoxLayout(btn_grp)
+
+        self._btn_view_orig = QPushButton("👁  View Original Cloud")
+        self._btn_view_orig.setMinimumHeight(36)
+        self._btn_view_orig.clicked.connect(self._view_original)
+        self._btn_view_orig.setEnabled(False)
+        btn_lay.addWidget(self._btn_view_orig)
+
+        self._btn_apply = QPushButton("▶  Apply Filter & Compare")
+        self._btn_apply.setMinimumHeight(42)
+        self._btn_apply.setStyleSheet(
+            "QPushButton { background:#1a5abf; color:white; font-weight:bold; "
+            "border:1px solid #2a7adf; border-radius:5px; }"
+            "QPushButton:hover { background:#225fcc; }"
+            "QPushButton:disabled { background:#1a2840; color:#445; border-color:#2a3550; }"
+        )
+        self._btn_apply.clicked.connect(self._apply_filter)
+        self._btn_apply.setEnabled(False)
+        btn_lay.addWidget(self._btn_apply)
+
+        self._btn_view_result = QPushButton("✔  View Filtered Result Only")
+        self._btn_view_result.setMinimumHeight(36)
+        self._btn_view_result.clicked.connect(self._view_result)
+        self._btn_view_result.setEnabled(False)
+        btn_lay.addWidget(self._btn_view_result)
+
+        right_lay.addWidget(btn_grp)
+
+        # ── Progress / status ─────────────────────────────────────────
+        self._progress = QProgressBar()
+        self._progress.setRange(0, 0)   # indeterminate
+        self._progress.setVisible(False)
+        self._progress.setFixedHeight(6)
+        right_lay.addWidget(self._progress)
+
+        self._lbl_status = QLabel("")
+        self._lbl_status.setStyleSheet("color:#5a9; font-size:9pt;")
+        right_lay.addWidget(self._lbl_status)
+
+        right_lay.addStretch()
+        splitter.addWidget(right)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+
+        # Initialise filter UI
+        self._on_filter_changed(0)
+
+    # ------------------------------------------------------------------
+    # Archive loading
+    # ------------------------------------------------------------------
+
+    def _browse_archive(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select Archive Root Folder")
+        if not folder:
+            return
+        json_path = os.path.join(folder, "scene_labels.json")
+        if not os.path.exists(json_path):
+            QMessageBox.warning(
+                self, "No scene_labels.json",
+                f"Could not find scene_labels.json in:\n{folder}"
+            )
+            return
+        self._archive_root = folder
+        self._lbl_archive.setText(folder)
+        self._load_artifact_files(json_path)
+
+    def _load_artifact_files(self, json_path: str):
+        try:
+            with open(json_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            QMessageBox.critical(self, "Load Error", f"Failed to read JSON:\n{e}")
+            return
+
+        # Always use the folder the user selected to keep paths relative and portable,
+        # ignoring any absolute root path that might have been saved in older JSON files.
+        root = self._archive_root
+        labels = data.get("labels", {})
+
+        artifact_files = []
+        for rel_path, lbls in labels.items():
+            if "artifact" in lbls:
+                abs_path = os.path.join(root, rel_path.replace("/", os.sep))
+                if os.path.exists(abs_path):
+                    artifact_files.append((rel_path, lbls, abs_path))
+
+        self._artifact_files_raw = artifact_files  # store for filter
+        stats = data.get("stats", {})
+        total = stats.get("total_labeled_files", len(labels))
+        n_art = stats.get("total_artifact", len(artifact_files))
+        self._lbl_stats.setText(
+            f"Total labeled: {total}  |  Artifact: {n_art}  |  "
+            f"Found on disk: {len(artifact_files)}"
+        )
+        self._populate_file_list()
+
+    def _populate_file_list(self):
+        if not hasattr(self, "_artifact_files_raw"):
+            return
+        self._file_list.clear()
+        only_artifact = self._filter_check.isChecked()
+
+        for rel_path, lbls, abs_path in self._artifact_files_raw:
+            if only_artifact and "grass" in lbls:
+                continue  # skip grass+artifact combos
+            icon = "🔩"
+            if "grass" in lbls:
+                icon = "🌿🔩"
+            item = QListWidgetItem(f"{icon}  {rel_path}")
+            item.setData(Qt.UserRole, abs_path)
+            item.setData(Qt.UserRole + 1, rel_path)
+            self._file_list.addItem(item)
+
+    # ------------------------------------------------------------------
+    # File selection
+    # ------------------------------------------------------------------
+
+    def _on_file_selected(self, current: QListWidgetItem, _prev):
+        if current is None:
+            return
+        abs_path = current.data(Qt.UserRole)
+        rel_path = current.data(Qt.UserRole + 1)
+        self._current_pcd_path = abs_path
+        self._orig_pcd = None
+        self._filtered_pcd = None
+        self._lbl_file.setText(rel_path)
+        self._lbl_point_counts.setText("")
+        self._btn_view_orig.setEnabled(True)
+        self._btn_apply.setEnabled(True)
+        self._btn_view_result.setEnabled(False)
+        self._lbl_status.setText("")
+
+    # ------------------------------------------------------------------
+    # Filter UI
+    # ------------------------------------------------------------------
+
+    def _on_filter_changed(self, idx: int):
+        filt = FILTERS[idx]
+        self._lbl_desc.setText(filt.description())
+
+        # Remove old param widget
+        if self._param_widget is not None:
+            self._param_outer.removeWidget(self._param_widget)
+            self._param_widget.deleteLater()
+
+        self._param_widget = ParamWidget(filt.params())
+        self._param_outer.insertWidget(0, self._param_widget)
+
+        # Reset result since params changed
+        self._filtered_pcd = None
+        self._btn_view_result.setEnabled(False)
+        self._lbl_point_counts.setText("")
+
+    def _reset_params(self):
+        if self._param_widget:
+            self._param_widget.reset_defaults()
+
+    def _current_filter(self) -> FilterBase:
+        return FILTERS[self._combo.currentIndex()]
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
+
+    def _view_original(self):
+        if not self._current_pcd_path:
+            return
+        self._set_busy(True, "Loading original cloud…")
+        path = self._current_pcd_path
+
+        def _run():
+            pcd = o3d.io.read_point_cloud(path)
+            show_single(pcd, f"Original | {os.path.basename(path)}")
+            self._set_busy(False)
+
+        t = threading.Thread(target=_run, daemon=True)
+        t.start()
+
+    def _apply_filter(self):
+        if not self._current_pcd_path or self._worker is not None:
+            return
+
+        filt = self._current_filter()
+        params = self._param_widget.get_values() if self._param_widget else {}
+
+        self._set_busy(True, f"Applying '{filt.NAME}'…")
+
+        self._worker = FilterWorker(self._current_pcd_path, filt, params)
+        self._worker.finished.connect(self._on_filter_done)
+        self._worker.error.connect(self._on_filter_error)
+        self._worker.start()
+
+    def _on_filter_done(self, orig_pcd, filtered_pcd, orig_n, filt_n):
+        self._worker = None
+        self._orig_pcd = orig_pcd
+        self._filtered_pcd = filtered_pcd
+        removed = orig_n - filt_n
+        pct = (removed / orig_n * 100) if orig_n > 0 else 0
+        self._lbl_point_counts.setText(
+            f"Original: {orig_n:,} pts  →  Filtered: {filt_n:,} pts  "
+            f"(removed {removed:,} = {pct:.1f}%)"
+        )
+        self._btn_view_result.setEnabled(True)
+        self._set_busy(False, "Filter applied — showing comparison…")
+
+        # Open comparison in a background thread (non-blocking)
+        filt_name = self._current_filter().NAME
+        base = os.path.basename(self._current_pcd_path)
+
+        def _show():
+            show_comparison(
+                orig_pcd, filtered_pcd,
+                title_orig=f"Original ({orig_n:,} pts) — {base}",
+                title_filtered=f"{filt_name} ({filt_n:,} pts)"
+            )
+            self._lbl_status.setText("Comparison closed.")
+
+        t = threading.Thread(target=_show, daemon=True)
+        t.start()
+
+    def _on_filter_error(self, msg: str):
+        self._worker = None
+        self._set_busy(False, f"Error: {msg}")
+        QMessageBox.critical(self, "Filter Error", msg)
+
+    def _view_result(self):
+        if self._filtered_pcd is None:
+            return
+        filt_name = self._current_filter().NAME
+        base = os.path.basename(self._current_pcd_path)
+        n = len(self._filtered_pcd.points)
+        pcd = self._filtered_pcd
+
+        def _show():
+            show_single(pcd, f"[Filtered] {filt_name} — {base} ({n:,} pts)")
+
+        t = threading.Thread(target=_show, daemon=True)
+        t.start()
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _set_busy(self, busy: bool, msg: str = ""):
+        self._progress.setVisible(busy)
+        self._btn_apply.setEnabled(not busy)
+        self._btn_view_orig.setEnabled(not busy and bool(self._current_pcd_path))
+        if msg:
+            self._lbl_status.setText(msg)
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    win = ArtifactFilterExplorer()
+
+    # Auto-load archive if path passed as argument
+    if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
+        archive_dir = sys.argv[1]
+        json_path = os.path.join(archive_dir, "scene_labels.json")
+        if os.path.exists(json_path):
+            win._archive_root = archive_dir
+            win._lbl_archive.setText(archive_dir)
+            win._load_artifact_files(json_path)
+
+    win.show()
+    sys.exit(app.exec_())

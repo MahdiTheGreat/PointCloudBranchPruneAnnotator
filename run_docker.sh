@@ -5,9 +5,15 @@
 #  Usage:
 #    ./run_docker.sh <SCRIPT_TO_RUN> [path/to/dataset]
 #
+#  Available Scripts:
+#    - Annotator.py              : Main app to annotate 3D pruning points
+#    - SceneLabeler.py           : Rapidly label whole scenes (Grass/Artifact/None)
+#    - ArtifactFilterExplorer.py : Test and tune flying-pixel noise filters
+#
 #  Examples:
 #    ./run_docker.sh Annotator.py
 #    ./run_docker.sh SceneLabeler.py ./Archive
+#    ./run_docker.sh ArtifactFilterExplorer.py ./Archive
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
 

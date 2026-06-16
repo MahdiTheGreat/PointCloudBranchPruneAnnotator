@@ -74,7 +74,7 @@ class LabelStore:
     def save(self):
         data = {
             "version": 1,
-            "root": self.root_dir,
+            # 'root' is intentionally omitted so the json file remains relative and portable
             "stats": self._compute_stats(),
             "labels": self.labels
         }

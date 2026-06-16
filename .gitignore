@@ -12,6 +12,8 @@ wheels/
 
 *.json
 *.log
+*.txt
+
 
 # Scratch files and tests
 scratch/
