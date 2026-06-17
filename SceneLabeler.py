@@ -11,7 +11,8 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QGroupBox, QMessageBox, QProgressBar,
-    QListWidget, QListWidgetItem, QAbstractItemView, QFrame
+    QListWidget, QListWidgetItem, QAbstractItemView, QFrame,
+    QComboBox
 )
 
 # Force X11 backend on GNOME Wayland (Linux only) - matching Annotator.py behavior
@@ -234,6 +235,15 @@ class SceneLabelWindow(QMainWindow):
         legend_label.setStyleSheet("color: #aaa; font-size: 10pt;")
         list_layout.addWidget(legend_label)
         
+        # Filter ComboBox
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Filter by:"))
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(["All Files", "Unlabeled", "grass", "artifact", "none"])
+        self.filter_combo.currentIndexChanged.connect(self._populate_list)
+        filter_row.addWidget(self.filter_combo)
+        list_layout.addLayout(filter_row)
+
         self.file_list = QListWidget()
         self.file_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.file_list.setStyleSheet(
@@ -387,9 +397,19 @@ class SceneLabelWindow(QMainWindow):
 
     def _populate_list(self):
         self.file_list.clear()
+        
+        filter_text = "All Files"
+        if hasattr(self, 'filter_combo'):
+            filter_text = self.filter_combo.currentText()
+
         for idx, abs_path in enumerate(self.ply_files):
             rel_path = self.label_store._get_rel_path(abs_path)
             labels = self.label_store.get_labels(abs_path)
+            
+            if filter_text == "Unlabeled":
+                if labels: continue
+            elif filter_text != "All Files":
+                if filter_text not in labels: continue
             
             icon = "○"
             if "grass" in labels and "artifact" in labels:
@@ -465,7 +485,8 @@ class SceneLabelWindow(QMainWindow):
         if row < 0 or not self.label_store:
             return
 
-        abs_path = self.ply_files[row]
+        item = self.file_list.item(row)
+        abs_path = item.data(Qt.UserRole)
         was_labeled = self.label_store.is_labeled(abs_path)
         
         self.label_store.set_labels(abs_path, labels)
@@ -484,7 +505,8 @@ class SceneLabelWindow(QMainWindow):
         if row < 0 or not self.label_store:
             return
 
-        abs_path = self.ply_files[row]
+        item = self.file_list.item(row)
+        abs_path = item.data(Qt.UserRole)
         was_labeled = self.label_store.is_labeled(abs_path)
         
         action = open3d_viewer(abs_path, row + 1, len(self.ply_files))
@@ -517,7 +539,8 @@ class SceneLabelWindow(QMainWindow):
             
         for i in range(current_row + 1, self.file_list.count()):
             if skip_labeled:
-                abs_path = self.ply_files[i]
+                item = self.file_list.item(i)
+                abs_path = item.data(Qt.UserRole)
                 if self.label_store.is_labeled(abs_path):
                     continue
             self.file_list.setCurrentRow(i)
@@ -527,7 +550,8 @@ class SceneLabelWindow(QMainWindow):
         # If we reached the end, maybe wrap around
         if skip_labeled:
             for i in range(0, current_row + 1):
-                abs_path = self.ply_files[i]
+                item = self.file_list.item(i)
+                abs_path = item.data(Qt.UserRole)
                 if not self.label_store.is_labeled(abs_path):
                     self.file_list.setCurrentRow(i)
                     self.file_list.scrollToItem(self.file_list.item(i))

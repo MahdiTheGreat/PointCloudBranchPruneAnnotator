@@ -18,6 +18,7 @@ import sys
 import os
 import json
 import threading
+import shutil
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -144,6 +145,7 @@ class ShadowPointsFilter(FilterBase):
         # independent PointCloud (deep copy of the geometry).
         all_idx = list(range(len(pcd.points)))
         work = pcd.select_by_index(all_idx)
+
         work.estimate_normals(
             search_param=o3d.geometry.KDTreeSearchParamKNN(knn=int(p["knn"]))
         )
@@ -230,6 +232,24 @@ FILTERS: list[FilterBase] = _discover_filters()
 # Background worker thread for filter application
 # ---------------------------------------------------------------------------
 
+def apply_global_rotation(pcd: o3d.geometry.PointCloud) -> o3d.geometry.PointCloud:
+    import numpy as np
+
+    def rotY(theta):
+        return np.array([[np.cos(theta), 0, np.sin(theta), 0], [0, 1, 0, 0], [-np.sin(theta), 0, np.cos(theta), 0], [0, 0, 0, 1]])
+
+    def rotZ(theta):
+        return np.array([[np.cos(theta), -np.sin(theta), 0, 0], [np.sin(theta), np.cos(theta), 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
+
+    # Apply 180 degrees (approx 3.14 radians) on both Y and Z axes
+    T_y = rotY(3.14)
+    T_z = rotZ(3.14)
+    
+    rotated = o3d.geometry.PointCloud(pcd)
+    rotated.transform(T_y)
+    rotated.transform(T_z)
+    return rotated
+
 class FilterWorker(QThread):
     finished = pyqtSignal(object, object, int, int)  # orig_pcd, filtered_pcd, orig_n, filt_n
     error = pyqtSignal(str)
@@ -246,12 +266,87 @@ class FilterWorker(QThread):
             if not pcd.has_points():
                 self.error.emit("Point cloud is empty or could not be loaded.")
                 return
+            pcd = apply_global_rotation(pcd)
             orig_n = len(pcd.points)
             filtered = self.filt.apply(pcd, self.param_values)
             filt_n = len(filtered.points)
             self.finished.emit(pcd, filtered, orig_n, filt_n)
         except Exception as e:
             self.error.emit(str(e))
+
+
+class BatchWorker(QThread):
+    progress = pyqtSignal(int, int) # current, total
+    status = pyqtSignal(str)
+    finished = pyqtSignal(bool, str) # success, msg
+
+    def __init__(self, src_dir: str, dst_dir: str, filt: FilterBase, param_values: dict, target_rel_paths: set, labels_dict: dict, target_label: str):
+        super().__init__()
+        self.src_dir = src_dir
+        self.dst_dir = dst_dir
+        self.filt = filt
+        self.param_values = param_values
+        self.target_rel_paths = target_rel_paths
+        self.labels_dict = labels_dict
+        self.target_label = target_label
+
+    def run(self):
+        try:
+            # Gather files to process (only those in the labels file, plus the labels file itself)
+            all_files = []
+            for rel in self.target_rel_paths:
+                all_files.append(os.path.join(self.src_dir, rel.replace('/', os.sep)))
+                
+            json_path = os.path.join(self.src_dir, "scene_labels.json")
+            if os.path.exists(json_path):
+                all_files.append(json_path)
+                    
+            total = len(all_files)
+            
+            for i, src_path in enumerate(all_files):
+                rel_path = os.path.relpath(src_path, self.src_dir)
+                dst_path = os.path.join(self.dst_dir, rel_path)
+                
+                os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+                
+                if src_path.lower().endswith(".ply"):
+                    file_labels = self.labels_dict.get(rel_path.replace(os.sep, '/'), [])
+                    should_filter = (self.target_label == "All Files") or (self.target_label in file_labels)
+                    
+                    if should_filter:
+                        self.status.emit(f"Filtering: {rel_path}")
+                        try:
+                            pcd = o3d.io.read_point_cloud(src_path)
+                            if pcd.has_points():
+                                pcd = apply_global_rotation(pcd)
+                                filtered = self.filt.apply(pcd, self.param_values)
+                                o3d.io.write_point_cloud(dst_path, filtered)
+                            else:
+                                shutil.copy2(src_path, dst_path)
+                        except Exception as e:
+                            print(f"Error filtering {rel_path}: {e}")
+                            shutil.copy2(src_path, dst_path)
+                    else:
+                        self.status.emit(f"Rotating (non-target): {rel_path}")
+                        try:
+                            pcd = o3d.io.read_point_cloud(src_path)
+                            if pcd.has_points():
+                                pcd = apply_global_rotation(pcd)
+                                o3d.io.write_point_cloud(dst_path, pcd)
+                            else:
+                                shutil.copy2(src_path, dst_path)
+                        except Exception as e:
+                            print(f"Error rotating {rel_path}: {e}")
+                            shutil.copy2(src_path, dst_path)
+                else:
+                    self.status.emit(f"Copying: {rel_path}")
+                    shutil.copy2(src_path, dst_path)
+                    
+                self.progress.emit(i + 1, total)
+                
+            self.finished.emit(True, f"Batch process completed. Saved {total} files to {self.dst_dir}")
+        except Exception as e:
+            self.finished.emit(False, str(e))
 
 
 # ---------------------------------------------------------------------------
@@ -454,10 +549,10 @@ QFrame[frameShape="5"] { color: #2a3550; }
 """
 
 
-class ArtifactFilterExplorer(QMainWindow):
+class FilterExplorer(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Artifact Filter Explorer")
+        self.setWindowTitle("Filter Explorer")
         self.setMinimumSize(1100, 720)
         self.resize(1280, 820)
 
@@ -467,6 +562,7 @@ class ArtifactFilterExplorer(QMainWindow):
         self._orig_pcd: Optional[o3d.geometry.PointCloud] = None
         self._filtered_pcd: Optional[o3d.geometry.PointCloud] = None
         self._worker: Optional[FilterWorker] = None
+        self._batch_worker: Optional[BatchWorker] = None
         self._param_widget: Optional[ParamWidget] = None
 
         self._build_ui()
@@ -485,7 +581,7 @@ class ArtifactFilterExplorer(QMainWindow):
 
         # ── Title bar ─────────────────────────────────────────────────
         title_row = QHBoxLayout()
-        lbl_title = QLabel("Artifact Filter Explorer")
+        lbl_title = QLabel("Filter Explorer")
         lbl_title.setFont(QFont("Segoe UI", 16, QFont.Bold))
         lbl_title.setStyleSheet("color: #4a9eff; letter-spacing: 1px;")
         title_row.addWidget(lbl_title)
@@ -516,14 +612,15 @@ class ArtifactFilterExplorer(QMainWindow):
         left_lay = QVBoxLayout(left)
         left_lay.setContentsMargins(0, 0, 0, 0)
 
-        file_grp = QGroupBox("Artifact Files  (from scene_labels.json)")
+        file_grp = QGroupBox("Target Files  (from scene_labels.json)")
         file_lay = QVBoxLayout(file_grp)
 
-        self._filter_check = QCheckBox("Show only 'artifact' (hide grass+artifact)")
-        self._filter_check.setChecked(False)
-        self._filter_check.setStyleSheet("color:#aab; font-size:9pt;")
-        self._filter_check.toggled.connect(self._populate_file_list)
-        file_lay.addWidget(self._filter_check)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Target Label:"))
+        self._label_combo = QComboBox()
+        self._label_combo.currentIndexChanged.connect(self._populate_file_list)
+        row.addWidget(self._label_combo)
+        file_lay.addLayout(row)
 
         self._file_list = QListWidget()
         self._file_list.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -557,9 +654,15 @@ class ArtifactFilterExplorer(QMainWindow):
         self._lbl_desc = QLabel("")
         self._lbl_desc.setWordWrap(True)
         self._lbl_desc.setStyleSheet(
-            "color:#8aafdf; font-size:9pt; padding:4px 0;"
+            "color:#8aafdf; font-size:9pt; padding:4px 4px;"
         )
-        filt_lay.addWidget(self._lbl_desc)
+        
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self._lbl_desc)
+        scroll.setMaximumHeight(80)
+        scroll.setStyleSheet("QScrollArea { border: 1px solid #2a3550; border-radius: 4px; background: #0e1520; }")
+        filt_lay.addWidget(scroll)
 
         right_lay.addWidget(filt_grp)
 
@@ -614,6 +717,17 @@ class ArtifactFilterExplorer(QMainWindow):
         self._btn_view_result.setEnabled(False)
         btn_lay.addWidget(self._btn_view_result)
 
+        self._btn_batch = QPushButton("⚙  Batch Process Archive...")
+        self._btn_batch.setMinimumHeight(36)
+        self._btn_batch.setStyleSheet(
+            "QPushButton { background:#2e4060; color:white; font-weight:bold; border-radius:5px; }"
+            "QPushButton:hover { background:#3a507a; }"
+            "QPushButton:disabled { background:#1a2840; color:#445; border-color:#2a3550; }"
+        )
+        self._btn_batch.clicked.connect(self._batch_process)
+        self._btn_batch.setEnabled(False)
+        btn_lay.addWidget(self._btn_batch)
+
         right_lay.addWidget(btn_grp)
 
         # ── Progress / status ─────────────────────────────────────────
@@ -667,40 +781,69 @@ class ArtifactFilterExplorer(QMainWindow):
         # ignoring any absolute root path that might have been saved in older JSON files.
         root = self._archive_root
         labels = data.get("labels", {})
+        self._raw_labels_dict = labels
+        self._all_labeled_files = set(labels.keys())
 
-        artifact_files = []
-        for rel_path, lbls in labels.items():
-            if "artifact" in lbls:
-                abs_path = os.path.join(root, rel_path.replace("/", os.sep))
-                if os.path.exists(abs_path):
-                    artifact_files.append((rel_path, lbls, abs_path))
+        unique_labels = set()
+        for lbls in labels.values():
+            for l in lbls:
+                unique_labels.add(l)
 
-        self._artifact_files_raw = artifact_files  # store for filter
+        label_counts = {"All Files": len(labels)}
+        for l in unique_labels:
+            label_counts[l] = sum(1 for lbls in labels.values() if l in lbls)
+
+        self._label_combo.blockSignals(True)
+        self._label_combo.clear()
+        
+        self._label_combo.addItem(f"All Files ({label_counts['All Files']})", "All Files")
+        for l in sorted(unique_labels):
+            self._label_combo.addItem(f"{l} ({label_counts[l]})", l)
+
+        idx = self._label_combo.findData("artifact")
+        if idx >= 0:
+            self._label_combo.setCurrentIndex(idx)
+        else:
+            self._label_combo.setCurrentIndex(0)
+        self._label_combo.blockSignals(False)
+
         stats = data.get("stats", {})
         total = stats.get("total_labeled_files", len(labels))
-        n_art = stats.get("total_artifact", len(artifact_files))
-        self._lbl_stats.setText(
-            f"Total labeled: {total}  |  Artifact: {n_art}  |  "
-            f"Found on disk: {len(artifact_files)}"
-        )
+        self._lbl_stats.setText(f"Total labeled files: {total}")
+        self._btn_batch.setEnabled(True)
         self._populate_file_list()
 
     def _populate_file_list(self):
-        if not hasattr(self, "_artifact_files_raw"):
+        if not hasattr(self, "_raw_labels_dict"):
             return
         self._file_list.clear()
-        only_artifact = self._filter_check.isChecked()
+        
+        # Read the internal data rather than the visible text, so we get "artifact" instead of "artifact (5303)"
+        target_label = self._label_combo.currentData()
 
-        for rel_path, lbls, abs_path in self._artifact_files_raw:
-            if only_artifact and "grass" in lbls:
-                continue  # skip grass+artifact combos
-            icon = "🔩"
-            if "grass" in lbls:
-                icon = "🌿🔩"
-            item = QListWidgetItem(f"{icon}  {rel_path}")
-            item.setData(Qt.UserRole, abs_path)
-            item.setData(Qt.UserRole + 1, rel_path)
-            self._file_list.addItem(item)
+        count = 0
+        missing = 0
+        for rel_path, lbls in self._raw_labels_dict.items():
+            if target_label == "All Files" or target_label in lbls:
+                abs_path = os.path.join(self._archive_root, rel_path.replace("/", os.sep))
+                if not os.path.exists(abs_path):
+                    missing += 1
+                    continue
+                
+                icon = "🔩" if "artifact" in lbls else "📄"
+                if "grass" in lbls:
+                    icon = "🌿" + icon
+                item = QListWidgetItem(f"{icon}  {rel_path}")
+                item.setData(Qt.UserRole, abs_path)
+                item.setData(Qt.UserRole + 1, rel_path)
+                self._file_list.addItem(item)
+                count += 1
+                
+        total_in_json = len(self._raw_labels_dict)
+        lbl_text = f"Total in JSON: {total_in_json}  |  Showing: {count}"
+        if missing > 0:
+            lbl_text += f"  |  Missing on disk: {missing}"
+        self._lbl_stats.setText(lbl_text)
 
     # ------------------------------------------------------------------
     # File selection
@@ -815,27 +958,73 @@ class ArtifactFilterExplorer(QMainWindow):
         QMessageBox.critical(self, "Filter Error", msg)
 
     def _view_result(self):
-        if self._filtered_pcd is None:
+        if not self._filtered_pcd:
             return
-        filt_name = self._current_filter().NAME
-        base = os.path.basename(self._current_pcd_path)
-        n = len(self._filtered_pcd.points)
-        pcd = self._filtered_pcd
+        o3d.visualization.draw_geometries([self._filtered_pcd], window_name="Filtered Result")
 
-        def _show():
-            show_single(pcd, f"[Filtered] {filt_name} — {base} ({n:,} pts)")
+    def _batch_process(self):
+        if not self._archive_root:
+            QMessageBox.warning(self, "Error", "No archive loaded.")
+            return
 
-        t = threading.Thread(target=_show, daemon=True)
-        t.start()
+        filt = self._current_filter()
+        params = self._param_widget.get_values()
+
+        # Automatically determine the output directory by appending "_Filtered"
+        # to the name of the currently loaded archive.
+        # e.g., "Archive" -> "Archive_Filtered"
+        dst_dir = os.path.abspath(self._archive_root) + "_Filtered"
+
+        reply = QMessageBox.question(
+            self,
+            "Confirm Batch Processing",
+            f"This will process EVERY .ply file in '{self._archive_root}' "
+            f"using '{filt.NAME}' and copy the results to '{dst_dir}'.\n\n"
+            f"Non-PLY files (like scene_labels.json) will be copied directly.\n\n"
+            f"Only files labeled as '{self._label_combo.currentText()}' will be filtered. Other files will be copied over intact.\n"
+            f"(Note: All .ply files will be rotated to align with the camera).\n\n"
+            f"Depending on the dataset size, this may take a long time. Proceed?",
+            QMessageBox.Yes | QMessageBox.No
+        )
+
+        if reply != QMessageBox.Yes:
+            return
+
+        self._set_busy(True)
+        self._lbl_status.setText("Starting batch process...")
+        self._progress.setRange(0, 100)
+        self._progress.setValue(0)
+        self._progress.setVisible(True)
+
+        target_label = self._label_combo.currentData()
+        self._batch_worker = BatchWorker(self._archive_root, dst_dir, filt, params, getattr(self, "_all_labeled_files", set()), getattr(self, "_raw_labels_dict", {}), target_label)
+        self._batch_worker.progress.connect(self._on_batch_progress)
+        self._batch_worker.status.connect(self._lbl_status.setText)
+        self._batch_worker.finished.connect(self._on_batch_finished)
+        self._batch_worker.start()
+
+    def _on_batch_progress(self, current, total):
+        self._progress.setRange(0, total)
+        self._progress.setValue(current)
+
+    def _on_batch_finished(self, success, msg):
+        self._set_busy(False, msg if success else f"Error: {msg}")
+        self._progress.setVisible(False)
+        self._batch_worker = None
+        if success:
+            QMessageBox.information(self, "Batch Complete", msg)
+        else:
+            QMessageBox.critical(self, "Batch Error", msg)
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     def _set_busy(self, busy: bool, msg: str = ""):
-        self._progress.setVisible(busy)
-        self._btn_apply.setEnabled(not busy)
+        self._combo.setEnabled(not busy)
+        self._btn_apply.setEnabled(not busy and bool(self._current_pcd_path))
         self._btn_view_orig.setEnabled(not busy and bool(self._current_pcd_path))
+        self._btn_batch.setEnabled(not busy and bool(self._archive_root))
         if msg:
             self._lbl_status.setText(msg)
 
@@ -847,7 +1036,7 @@ class ArtifactFilterExplorer(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    win = ArtifactFilterExplorer()
+    win = FilterExplorer()
 
     # Auto-load archive if path passed as argument
     if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):

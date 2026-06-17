@@ -10,11 +10,14 @@ wheels/
 # Virtual environments
 .venv
 
-*.json
 *.log
 *.txt
+*.AppImage
 
 
 # Scratch files and tests
 scratch/
-Archive/
+example_data/
+Archive*/
+
+Archive.zip

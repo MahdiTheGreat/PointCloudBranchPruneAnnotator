@@ -87,7 +87,7 @@ You can run any of the tools locally using `uv` or inside an isolated container 
 ```bash
 uv run Annotator.py [optional_folder_path]
 uv run SceneLabeler.py [optional_folder_path]
-uv run ArtifactFilterExplorer.py [optional_folder_path]
+uv run FilterExplorer.py [optional_folder_path]
 ```
 
 ### Docker Execution
@@ -101,7 +101,7 @@ The `run_docker.sh` wrapper script automatically builds the image, passes throug
 ```bash
 ./run_docker.sh Annotator.py
 ./run_docker.sh SceneLabeler.py ./Archive
-./run_docker.sh ArtifactFilterExplorer.py ./Archive
+./run_docker.sh FilterExplorer.py ./Archive
 ```
 
 If a dataset folder path is provided as the second argument, it is automatically mounted into the container and loaded by the tool on startup.
@@ -351,7 +351,7 @@ When researching existing implementations of this filter, we found two main appr
 * **Point Cloud Library (PCL - `shadowpoints.hpp`)**: Computes `abs(dot(normal, pt))`. **Crucially, it does not normalize the point vector.** This means its filtering value is actually $|\vec{v}| \cdot |\cos(\theta)|$. Consequently, the threshold becomes *distance-dependent*—a point 2 meters away requires twice the threshold of a point 1 meter away. This is a known mathematical quirk/flaw in PCL.
 * **libpointmatcher (`Shadow.cpp`)**: Computes `abs(dot(normal, pt.normalized()))`. This correctly isolates the angular component ($\cos(\theta)$) and uses an angle-based threshold `eps = sin(maxAngle)`, ensuring distance-invariant filtering.
 
-Our custom Open3D implementation in `ArtifactFilterExplorer.py` follows the mathematically sound approach of `libpointmatcher`, successfully removing flying pixels purely by their geometric angle relative to the sensor origin.
+Our custom Open3D implementation in `FilterExplorer.py` follows the mathematically sound approach of `libpointmatcher`, successfully removing flying pixels purely by their geometric angle relative to the sensor origin.
 
 ---
 
@@ -397,7 +397,7 @@ If a flying pixel is completely isolated and surrounded by real points, its loca
 
 ### Automatic Near-Field Noise Filtering
 
-ToF sensors frequently capture internal reflections or raw lens noise exactly at or near the camera origin `(0, 0, 0)`. The `ArtifactFilterExplorer.py` includes an automatic minimum origin distance filter to remove these without touching the branches. 
+ToF sensors frequently capture internal reflections or raw lens noise exactly at or near the camera origin `(0, 0, 0)`. The `FilterExplorer.py` includes an automatic minimum origin distance filter to remove these without touching the branches. 
 
 If the **Min Origin Distance (m) [0 = Auto]** parameter is left at `0.0`, the script dynamically detects the front edge of the branch in every scan:
 1. It bins the point cloud into a 1D depth histogram radiating away from the camera.
@@ -405,6 +405,6 @@ If the **Min Origin Distance (m) [0 = Auto]** parameter is left at `0.0`, the sc
 3. It sets a cutoff distance just in front of that peak, safely wiping out the near-field camera noise.
 
 You can tune the exact behavior of this auto-detection using three exposed UI parameters:
-- **Auto-Detect Bin Size (m)**: (Default: `0.05m`). The thickness of each depth slice used for the histogram analysis.
-- **Auto-Detect Peak Threshold (%)**: (Default: `1.0%`). How dense a depth layer needs to be before it is recognized as the "start of the tree". If your scanned tree is very sparse, lower this value.
+- **Auto-Detect Bin Size (m)**: (Default: `0.05m`). The thickness of each depth slice used for the histogram analysis. `5cm` is highly optimized because it matches the physical thickness of a typical branch. Slices thinner than this spread points too thin to reliably trigger the density threshold, while thicker slices reduce the precision of the final cutoff distance.
+- **Auto-Detect Peak Threshold (%)**: (Default: `1.0%`). How dense a depth layer needs to be before it is recognized as the "start of the tree". Camera noise near the origin is extremely sparse, while the physical tree is massively dense. A `1.0%` threshold acts as a robust separator that completely ignores the sparse ghost points but immediately triggers when hitting the solid matter of the tree. You should only need to lower this if scanning objects that are extremely far away or take up almost none of the camera's field of view.
 - **Auto-Detect Safety Buffer (m)**: (Default: `0.15m`). The safety distance subtracted from the detected peak. Setting this to `0.15m` ensures the threshold is placed 15cm *in front* of the tree, creating a generous safe zone so that forward-sticking leaves or twigs are not accidentally deleted.
