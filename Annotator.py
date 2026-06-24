@@ -552,6 +552,14 @@ def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") 
     if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
+        
+    vc = _vis_global.get_view_control()
+    if vc is not None:
+        center = pcd.get_center()
+        vc.set_lookat(center)
+        vc.set_front([0, 0, 1])
+        vc.set_up([0, 1, 0])
+        vc.set_zoom(0.8)
     _vis_global.run()
     _vis_global.destroy_window()
     return list(_vis_global.get_picked_points())

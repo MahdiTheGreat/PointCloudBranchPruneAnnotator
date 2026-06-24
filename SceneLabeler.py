@@ -142,6 +142,12 @@ def open3d_viewer(ply_path: str, current_index: int, total_files: int) -> str:
     vc = vis.get_view_control()
     if _last_camera_params is not None and vc is not None:
         vc.convert_from_pinhole_camera_parameters(_last_camera_params, True)
+    elif vc is not None:
+        center = pcd.get_center()
+        vc.set_lookat(center)
+        vc.set_front([0, 0, 1])
+        vc.set_up([0, 1, 0])
+        vc.set_zoom(0.8)
     
     opt = vis.get_render_option()
     if opt:
@@ -386,6 +392,31 @@ class SceneLabelWindow(QMainWindow):
         QApplication.processEvents()
         
         self.ply_files = scan_ply_files(self.root_dir)
+        
+        # --- Validation Check ---
+        try:
+            import ArchiveValidator
+            missing, unlabeled, json_c, disk_c = ArchiveValidator.get_scene_label_differences(self.root_dir)
+            if missing or unlabeled:
+                msg = f"Validation Warning!\n\n"
+                if missing:
+                    msg += f"• {len(missing)} labeled files are missing from disk.\n"
+                if unlabeled:
+                    msg += f"• {len(unlabeled)} PLY files on disk have no labels.\n"
+                msg += "\nCheck the terminal console for a detailed list."
+                
+                print("\n--- Scene Label Validation Failed ---")
+                if missing:
+                    print(f"Missing from disk ({len(missing)}):")
+                    for f in sorted(list(missing)): print(f"  - {f}")
+                if unlabeled:
+                    print(f"\nUnlabeled on disk ({len(unlabeled)}):")
+                    for f in sorted(list(unlabeled)): print(f"  - {f}")
+                    
+                QMessageBox.warning(self, "Archive Validation", msg)
+        except Exception as e:
+            print(f"Validation check skipped or failed: {e}")
+        # ------------------------
         
         self.setEnabled(True)
         

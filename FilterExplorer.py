@@ -292,14 +292,10 @@ class BatchWorker(QThread):
 
     def run(self):
         try:
-            # Gather files to process (only those in the labels file, plus the labels file itself)
+            # Gather files to process (only those in the labels file)
             all_files = []
             for rel in self.target_rel_paths:
                 all_files.append(os.path.join(self.src_dir, rel.replace('/', os.sep)))
-                
-            json_path = os.path.join(self.src_dir, "scene_labels.json")
-            if os.path.exists(json_path):
-                all_files.append(json_path)
                     
             total = len(all_files)
             
@@ -400,6 +396,16 @@ def show_comparison(orig_pcd: o3d.geometry.PointCloud,
     vis.create_window(window_name=f"Comparison: Left = Overlay (green=kept, red=removed), Right = Result", width=1200, height=680)
     vis.add_geometry(overlay)
     vis.add_geometry(filtered_colored)
+    
+    vc = vis.get_view_control()
+    if vc is not None:
+        center = orig_pcd.get_center()
+        center[0] += shift_x / 2
+        vc.set_lookat(center)
+        vc.set_front([0, 0, 1])
+        vc.set_up([0, 1, 0])
+        vc.set_zoom(0.8)
+
     opt = vis.get_render_option()
     opt.point_size = 2.0
     opt.background_color = [0.06, 0.06, 0.10]
@@ -813,6 +819,31 @@ class FilterExplorer(QMainWindow):
         self._btn_batch.setEnabled(True)
         self._populate_file_list()
 
+        # --- Validation Check ---
+        try:
+            import ArchiveValidator
+            missing, unlabeled, json_c, disk_c = ArchiveValidator.get_scene_label_differences(self._archive_root)
+            if missing or unlabeled:
+                msg = f"Validation Warning!\n\n"
+                if missing:
+                    msg += f"• {len(missing)} labeled files are missing from disk.\n"
+                if unlabeled:
+                    msg += f"• {len(unlabeled)} PLY files on disk have no labels.\n"
+                msg += "\nCheck the terminal console for a detailed list."
+                
+                print("\n--- FilterExplorer Archive Validation Failed ---")
+                if missing:
+                    print(f"Missing from disk ({len(missing)}):")
+                    for f in sorted(list(missing)): print(f"  - {f}")
+                if unlabeled:
+                    print(f"\nUnlabeled on disk ({len(unlabeled)}):")
+                    for f in sorted(list(unlabeled)): print(f"  - {f}")
+                    
+                QMessageBox.warning(self, "Archive Validation", msg)
+        except Exception as e:
+            print(f"Validation check skipped or failed: {e}")
+        # ------------------------
+
     def _populate_file_list(self):
         if not hasattr(self, "_raw_labels_dict"):
             return
@@ -960,7 +991,14 @@ class FilterExplorer(QMainWindow):
     def _view_result(self):
         if not self._filtered_pcd:
             return
-        o3d.visualization.draw_geometries([self._filtered_pcd], window_name="Filtered Result")
+        center = self._filtered_pcd.get_center()
+        o3d.visualization.draw_geometries(
+            [self._filtered_pcd], 
+            window_name="Filtered Result",
+            lookat=center,
+            front=[0, 0, 1],
+            up=[0, 1, 0]
+        )
 
     def _batch_process(self):
         if not self._archive_root:
@@ -980,7 +1018,6 @@ class FilterExplorer(QMainWindow):
             "Confirm Batch Processing",
             f"This will process EVERY .ply file in '{self._archive_root}' "
             f"using '{filt.NAME}' and copy the results to '{dst_dir}'.\n\n"
-            f"Non-PLY files (like scene_labels.json) will be copied directly.\n\n"
             f"Only files labeled as '{self._label_combo.currentText()}' will be filtered. Other files will be copied over intact.\n"
             f"(Note: All .ply files will be rotated to align with the camera).\n\n"
             f"Depending on the dataset size, this may take a long time. Proceed?",

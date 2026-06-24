@@ -8,16 +8,33 @@ wheels/
 *.spec
 
 # Virtual environments
-.venv
+.venv/
+.env
 
 *.log
 *.txt
 *.AppImage
+*.json
+
+
+MarkerExtractor.py
+TeaserEvaluator.py
+TeaserOptimizer.py
+SemanticScholarSearch.py
+
 
 
 # Scratch files and tests
 scratch/
-example_data/
-Archive*/
+results_trials200_trees30
+
+# Ignore contents of Archive directories, but keep specific metadata files
+Archive*/*
+!Archive/scene_labels.json
+!Archive_Filtered/helios/
+Archive_Filtered/helios/*
+!Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_After.csv
+!Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_Before.csv
 
 Archive.zip
+createOnePCDfromMultipleDepthImages_Teaser.py

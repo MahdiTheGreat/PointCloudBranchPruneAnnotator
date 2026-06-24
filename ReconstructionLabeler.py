@@ -21,17 +21,19 @@ import os
 import json
 import csv
 import re
+import time
+import numpy as np
 from typing import Dict, Optional, Tuple
 
 import open3d as o3d
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QFont, QColor
+from PyQt5.QtCore import Qt, QTimer, QSettings
+from PyQt5.QtGui import QFont, QColor, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QPushButton,
     QFileDialog, QVBoxLayout, QHBoxLayout, QWidget,
     QGroupBox, QMessageBox, QProgressBar,
     QListWidget, QListWidgetItem, QAbstractItemView, QFrame,
-    QButtonGroup, QRadioButton, QSplitter
+    QSplitter, QShortcut, QComboBox
 )
 
 # Force X11 backend on GNOME Wayland (Linux only)
@@ -47,21 +49,26 @@ if sys.platform.startswith("linux"):
 # Data model
 # ---------------------------------------------------------------------------
 
-# A label record for one tree:  {"isp": bool|None, "teaser": bool|None}
-LabelRecord = Dict[str, Optional[bool]]
+# A label record for one tree:  {"isp": bool|str|None, "teaser": bool|str|None}
+from typing import Union
+LabelRecord = Dict[str, Union[bool, str, None]]
 
 
-def _none_to_str(v: Optional[bool]) -> str:
+def _none_to_str(v: Union[bool, str, None]) -> str:
     if v is None:
         return "unlabeled"
+    if v == "unknown":
+        return "unknown"
     return "true" if v else "false"
 
 
-def _str_to_none(s: str) -> Optional[bool]:
+def _str_to_none(s: str) -> Union[bool, str, None]:
     if s == "true":
         return True
     if s == "false":
         return False
+    if s == "unknown":
+        return "unknown"
     return None
 
 
@@ -102,12 +109,28 @@ class ReconstructionLabelStore:
         isp_false   = sum(1 for r in self.labels.values() if r["isp"] is False)
         teaser_true  = sum(1 for r in self.labels.values() if r["teaser"] is True)
         teaser_false = sum(1 for r in self.labels.values() if r["teaser"] is False)
+        
+        # Additional metrics
+        isp_unknown = sum(1 for r in self.labels.values() if r["isp"] == "unknown" or r["isp"] is None)
+        teaser_unknown = sum(1 for r in self.labels.values() if r["teaser"] == "unknown" or r["teaser"] is None)
+        
+        tp = sum(1 for r in self.labels.values() if r["isp"] is True and r["teaser"] is True)
+        fp = sum(1 for r in self.labels.values() if r["isp"] is False and r["teaser"] is True)
+        tn = sum(1 for r in self.labels.values() if r["isp"] is False and r["teaser"] is False)
+        fn = sum(1 for r in self.labels.values() if r["isp"] is True and r["teaser"] is False)
+
         return {
             "total_labeled_trees": total,
             "isp_true": isp_true,
             "isp_false": isp_false,
             "teaser_true": teaser_true,
             "teaser_false": teaser_false,
+            "isp_unknown": isp_unknown,
+            "teaser_unknown": teaser_unknown,
+            "true_positives": tp,
+            "false_positives": fp,
+            "true_negatives": tn,
+            "false_negatives": fn
         }
 
     def save(self):
@@ -169,8 +192,7 @@ def scan_reconstruction_trees(root_dir: str) -> Dict[str, Dict[str, str]]:
     Walk root_dir and find all merged PLY files produced by the TEASER/ICP script.
 
     Returns:
-        dict  tree_name -> {"teaser": abs_path, "icp": abs_path}
-        Either "teaser" or "icp" key may be absent if the file does not exist.
+        dict  rel_key -> {"teaser": abs_path, "icp": abs_path}
     """
     trees: Dict[str, Dict[str, str]] = {}
 
@@ -184,13 +206,15 @@ def scan_reconstruction_trees(root_dir: str) -> Dict[str, Dict[str, str]]:
             m = MERGED_PATTERN.match(fname)
             if not m:
                 continue
-            tree_name = m.group(1)
+                
+            parent_dir = os.path.dirname(dirpath)
+            rel_key = os.path.relpath(parent_dir, root_dir).replace('\\', '/')
             kind = m.group(2).lower()   # "teaser" or "icp"
             abs_path = os.path.join(dirpath, fname)
 
-            if tree_name not in trees:
-                trees[tree_name] = {}
-            trees[tree_name][kind] = abs_path
+            if rel_key not in trees:
+                trees[rel_key] = {}
+            trees[rel_key][kind] = abs_path
 
     return dict(sorted(trees.items()))
 
@@ -199,20 +223,40 @@ def scan_reconstruction_trees(root_dir: str) -> Dict[str, Dict[str, str]]:
 # Open3D Viewer
 # ---------------------------------------------------------------------------
 
-_last_camera_params = None
-
-
-def open3d_viewer(ply_path: str, title: str) -> str:
+def open3d_viewer(ply_paths, title: str, colors=None) -> str:
     """
-    Opens an Open3D viewer for the given PLY file.
+    Opens an Open3D viewer for the given PLY file(s).
     Returns: "true", "false", "skip", or "quit".
     """
-    global _last_camera_params
 
-    try:
-        pcd = o3d.io.read_point_cloud(ply_path)
-    except Exception as e:
-        print(f"Error loading {ply_path}: {e}")
+    if isinstance(ply_paths, str):
+        ply_paths = [ply_paths]
+
+    geometries = []
+    for i, path in enumerate(ply_paths):
+        try:
+            pcd = o3d.io.read_point_cloud(path)
+            if colors and i < len(colors):
+                pcd.paint_uniform_color(colors[i])
+            else:
+                # Darken the default point cloud colors for solo views to make textures visible
+                if pcd.has_colors():
+                    pts_colors = np.asarray(pcd.colors)
+                    # Reduce red channel specifically to relieve eye strain
+                    pts_colors[:, 0] *= 0.3
+                    pts_colors = np.clip(pts_colors * 0.5, 0.0, 1.0)
+                    pcd.colors = o3d.utility.Vector3dVector(pts_colors)
+            
+            # Fast normal estimation for cheap shading/shadow effect
+            if not pcd.has_normals():
+                pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamKNN(knn=10))
+                pcd.orient_normals_towards_camera_location(pcd.get_center() + np.array([0, 0, 10]))
+                
+            geometries.append(pcd)
+        except Exception as e:
+            print(f"Error loading {path}: {e}")
+
+    if not geometries:
         return "skip"
 
     action = ["skip"]
@@ -225,31 +269,85 @@ def open3d_viewer(ply_path: str, title: str) -> str:
         return cb
 
     vis = o3d.visualization.VisualizerWithKeyCallback()
-    window_name = f"{title}  |  T=True (Good), F=False (Bad), S=Skip, Q=Quit"
+    window_name = f"{title}  |  T=True F=False S=Skip Q=Quit  |  W=Fly Forward S=Fly Back"
     vis.create_window(window_name=window_name, width=1280, height=720)
-    vis.add_geometry(pcd)
+    for pcd in geometries:
+        vis.add_geometry(pcd)
 
     vc = vis.get_view_control()
-    if _last_camera_params is not None and vc is not None:
-        vc.convert_from_pinhole_camera_parameters(_last_camera_params, True)
+    if vc is not None and geometries:
+        center = geometries[0].get_center()
+        vc.set_lookat(center)
+        vc.set_front([0, 0, 1])
+        vc.set_up([0, 1, 0])
+        vc.set_zoom(0.4)
 
     opt = vis.get_render_option()
     if opt:
         opt.point_size = 2.0
-        opt.background_color = [0.05, 0.05, 0.05]
+        opt.background_color = np.array([0.05, 0.05, 0.05])
+        opt.light_on = True  # Enable native shadows/shading
+
+    start_time = time.time()
+    timer_state = {"flashing": False, "flash_start": 0.0, "done": False}
+
+    def animation_callback(v):
+        if timer_state["done"]:
+            return False
+            
+        current = time.time()
+        elapsed = current - start_time
+        
+        # After 15 seconds, start the flash
+        if not timer_state["flashing"] and elapsed >= 15.0:
+            timer_state["flashing"] = True
+            timer_state["flash_start"] = current
+            render_opt = v.get_render_option()
+            if render_opt:
+                # Flash red
+                render_opt.background_color = np.array([0.8, 0.2, 0.2])
+            return True
+            
+        # Stop the flash after 1 second
+        if timer_state["flashing"] and (current - timer_state["flash_start"]) >= 1.0:
+            timer_state["flashing"] = False
+            timer_state["done"] = True
+            render_opt = v.get_render_option()
+            if render_opt:
+                # Revert to dark gray
+                render_opt.background_color = np.array([0.05, 0.05, 0.05])
+            return True
+            
+        return False
+
+    vis.register_animation_callback(animation_callback)
+
+    # Allow users to fly past the zoom wall using W and S keys
+    def get_fly_cb(sign):
+        def cb(v):
+            vc_obj = v.get_view_control()
+            if not vc_obj: return False
+            cam = vc_obj.convert_to_pinhole_camera_parameters()
+            ext = np.array(cam.extrinsic)
+            # Translate camera along its local Z-axis
+            ext[2, 3] -= 0.2 * sign
+            cam.extrinsic = ext
+            vc_obj.convert_from_pinhole_camera_parameters(cam, True)
+            return False
+        return cb
+
+    vis.register_key_callback(ord('W'), get_fly_cb(1))
+    vis.register_key_callback(ord('S'), get_fly_cb(-1))
 
     vis.register_key_callback(ord('T'), make_cb("true", vis))
     vis.register_key_callback(ord('F'), make_cb("false", vis))
+    vis.register_key_callback(ord('U'), make_cb("unknown", vis))
     vis.register_key_callback(257, make_cb("true", vis))   # Enter -> True
     vis.register_key_callback(284, make_cb("true", vis))   # Numpad Enter -> True
     vis.register_key_callback(ord('S'), make_cb("skip", vis))
     vis.register_key_callback(ord('Q'), make_cb("quit", vis))
 
     vis.run()
-
-    vc = vis.get_view_control()
-    if vc is not None:
-        _last_camera_params = vc.convert_to_pinhole_camera_parameters()
 
     vis.destroy_window()
     return action[0]
@@ -259,11 +357,13 @@ def open3d_viewer(ply_path: str, title: str) -> str:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _bool_icon(v: Optional[bool]) -> str:
+def _bool_icon(v: Union[bool, str, None]) -> str:
     if v is True:
         return "YES"
     if v is False:
         return "NO "
+    if v == "unknown":
+        return "UNK"
     return "--- "
 
 
@@ -271,76 +371,6 @@ def _record_icon(rec: LabelRecord) -> str:
     isp_icon    = _bool_icon(rec["isp"])
     teaser_icon = _bool_icon(rec["teaser"])
     return f"ISP:{isp_icon}  TEASER:{teaser_icon}"
-
-
-# ---------------------------------------------------------------------------
-# Bool toggle widget
-# ---------------------------------------------------------------------------
-
-class BoolLabelWidget(QWidget):
-    """
-    A compact tri-state toggle:  [—]  [True]  [False]
-    Reports changes via a callback: on_change(value: Optional[bool])
-    """
-
-    def __init__(self, field_name: str, on_change, parent=None):
-        super().__init__(parent)
-        self._on_change = on_change
-        self._value: Optional[bool] = None
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        lbl = QLabel(f"<b>{field_name}:</b>")
-        lbl.setStyleSheet("color: #ccc; font-size: 11pt;")
-        lbl.setFixedWidth(75)
-        layout.addWidget(lbl)
-
-        self._bg = QButtonGroup(self)
-
-        self._btn_none  = QRadioButton("Unlabeled")
-        self._btn_true  = QRadioButton("True  (good)")
-        self._btn_false = QRadioButton("False  (bad)")
-
-        for btn in (self._btn_none, self._btn_true, self._btn_false):
-            btn.setStyleSheet("color: #e0e0e0; font-size: 11pt;")
-            self._bg.addButton(btn)
-            layout.addWidget(btn)
-
-        self._btn_none.setChecked(True)
-
-        self._btn_none.toggled.connect(self._emit)
-        self._btn_true.toggled.connect(self._emit)
-        self._btn_false.toggled.connect(self._emit)
-
-    def _emit(self):
-        if self._btn_true.isChecked():
-            new_val = True
-        elif self._btn_false.isChecked():
-            new_val = False
-        else:
-            new_val = None
-        if new_val != self._value:
-            self._value = new_val
-            if self._on_change:
-                self._on_change(new_val)
-
-    def set_value(self, v: Optional[bool]):
-        self._value = v
-        for btn in (self._btn_none, self._btn_true, self._btn_false):
-            btn.blockSignals(True)
-        if v is True:
-            self._btn_true.setChecked(True)
-        elif v is False:
-            self._btn_false.setChecked(True)
-        else:
-            self._btn_none.setChecked(True)
-        for btn in (self._btn_none, self._btn_true, self._btn_false):
-            btn.blockSignals(False)
-
-    def get_value(self) -> Optional[bool]:
-        return self._value
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +458,14 @@ class ReconstructionLabelWindow(QMainWindow):
         legend.setStyleSheet("color: #888; font-size: 9pt;")
         list_layout.addWidget(legend)
 
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(QLabel("Filter by Folder:"))
+        self.folder_filter_combo = QComboBox()
+        self.folder_filter_combo.setStyleSheet("color: #e0e0e0; background-color: #2c3e50; padding: 4px; border-radius: 4px;")
+        self.folder_filter_combo.currentIndexChanged.connect(self._populate_list)
+        filter_row.addWidget(self.folder_filter_combo)
+        list_layout.addLayout(filter_row)
+
         self.tree_list = QListWidget()
         self.tree_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tree_list.setStyleSheet(
@@ -457,90 +495,18 @@ class ReconstructionLabelWindow(QMainWindow):
         sep0 = QFrame(); sep0.setFrameShape(QFrame.HLine); sep0.setStyleSheet("color: #444;")
         ctrl_layout.addWidget(sep0)
 
-        # ISP group
-        isp_grp = QGroupBox("ISP  —  ICP Reconstruction")
-        isp_grp.setStyleSheet(
-            "QGroupBox { color: #e67e22; font-weight: bold; border: 1px solid #5d3a1a; border-radius:4px; margin-top:8px; }"
-            "QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 3px; }"
-        )
-        isp_inner = QVBoxLayout(isp_grp)
-        self.isp_toggle = BoolLabelWidget("ISP", self._on_isp_changed)
-        isp_inner.addWidget(self.isp_toggle)
-
-        isp_btn_row = QHBoxLayout()
-        btn_view_isp = QPushButton("View ISP Cloud  (I)")
-        btn_view_isp.setMinimumHeight(34)
-        btn_view_isp.setStyleSheet("background-color: #7d5a1e; color: white; font-weight: bold;")
-        btn_view_isp.clicked.connect(self._view_isp)
-        isp_btn_row.addWidget(btn_view_isp)
-
-        btn_isp_true = QPushButton("True  (1)")
-        btn_isp_true.setMinimumHeight(34)
-        btn_isp_true.setStyleSheet("background-color: #1e8449; color: white; font-weight: bold;")
-        btn_isp_true.clicked.connect(lambda: self._quick_set("isp", True))
-        isp_btn_row.addWidget(btn_isp_true)
-
-        btn_isp_false = QPushButton("False  (2)")
-        btn_isp_false.setMinimumHeight(34)
-        btn_isp_false.setStyleSheet("background-color: #922b21; color: white; font-weight: bold;")
-        btn_isp_false.clicked.connect(lambda: self._quick_set("isp", False))
-        isp_btn_row.addWidget(btn_isp_false)
-
-        isp_inner.addLayout(isp_btn_row)
-        ctrl_layout.addWidget(isp_grp)
-
-        # TEASER group
-        teaser_grp = QGroupBox("TEASER  —  TEASER++ Reconstruction")
-        teaser_grp.setStyleSheet(
-            "QGroupBox { color: #3498db; font-weight: bold; border: 1px solid #1a4a6e; border-radius:4px; margin-top:8px; }"
-            "QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 3px; }"
-        )
-        teaser_inner = QVBoxLayout(teaser_grp)
-        self.teaser_toggle = BoolLabelWidget("TEASER", self._on_teaser_changed)
-        teaser_inner.addWidget(self.teaser_toggle)
-
-        teaser_btn_row = QHBoxLayout()
-        btn_view_teaser = QPushButton("View TEASER Cloud  (T)")
-        btn_view_teaser.setMinimumHeight(34)
-        btn_view_teaser.setStyleSheet("background-color: #1a4a6e; color: white; font-weight: bold;")
-        btn_view_teaser.clicked.connect(self._view_teaser)
-        teaser_btn_row.addWidget(btn_view_teaser)
-
-        btn_teaser_true = QPushButton("True  (3)")
-        btn_teaser_true.setMinimumHeight(34)
-        btn_teaser_true.setStyleSheet("background-color: #1e8449; color: white; font-weight: bold;")
-        btn_teaser_true.clicked.connect(lambda: self._quick_set("teaser", True))
-        teaser_btn_row.addWidget(btn_teaser_true)
-
-        btn_teaser_false = QPushButton("False  (4)")
-        btn_teaser_false.setMinimumHeight(34)
-        btn_teaser_false.setStyleSheet("background-color: #922b21; color: white; font-weight: bold;")
-        btn_teaser_false.clicked.connect(lambda: self._quick_set("teaser", False))
-        teaser_btn_row.addWidget(btn_teaser_false)
-
-        teaser_inner.addLayout(teaser_btn_row)
-        ctrl_layout.addWidget(teaser_grp)
-
-        sep1 = QFrame(); sep1.setFrameShape(QFrame.HLine); sep1.setStyleSheet("color: #444;")
-        ctrl_layout.addWidget(sep1)
-
         hint = QLabel(
             "Keyboard shortcuts:\n"
             "  I = view ISP cloud         T = view TEASER cloud\n"
-            "  1 = ISP True  |  2 = ISP False\n"
-            "  3 = TEASER True  |  4 = TEASER False\n"
-            "  U = next unlabeled tree    S = next tree\n"
-            "  (In viewer: T=True  F=False  S=Skip  Q=Quit)"
+            "  Enter = Overlay both       R = Remove labels\n"
+            "  S = next tree              N = next unlabeled\n"
+            "  U = mark both unknown\n"
+            "  (In viewer: T=True  F=False  U=Unknown  S=Skip  Q=Quit)"
         )
         hint.setStyleSheet("color: #666; font-size: 9pt;")
         ctrl_layout.addWidget(hint)
 
         ctrl_layout.addStretch()
-
-        btn_next = QPushButton("Next Unlabeled Tree  (U)")
-        btn_next.setMinimumHeight(38)
-        btn_next.clicked.connect(self._select_next_unlabeled)
-        ctrl_layout.addWidget(btn_next)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
@@ -557,6 +523,15 @@ class ReconstructionLabelWindow(QMainWindow):
         ctrl_layout.addWidget(self.progress_bar)
 
         right_layout.addWidget(ctrl_grp)
+        
+        # Stats Group
+        stats_grp = QGroupBox("Statistics (ICP = Ground Truth)")
+        stats_layout = QVBoxLayout(stats_grp)
+        self.lbl_stats = QLabel("No stats available.")
+        self.lbl_stats.setStyleSheet("color: #e0e0e0; font-family: monospace; font-size: 10pt;")
+        stats_layout.addWidget(self.lbl_stats)
+        right_layout.addWidget(stats_grp)
+        
         splitter.addWidget(right_widget)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 1)
@@ -571,35 +546,27 @@ class ReconstructionLabelWindow(QMainWindow):
             QPushButton  { background-color: #2c3e50; color: white; border-radius: 4px; padding: 6px; }
             QPushButton:hover   { background-color: #34495e; }
             QPushButton:pressed { background-color: #1a252f; }
-            QRadioButton { background-color: transparent; }
             QSplitter::handle { background-color: #333; width: 2px; }
             QLabel { background-color: transparent; }
         """)
+        
+        self._setup_shortcuts()
+        
+        self.settings = QSettings("MahdiTheGreat", "ReconstructionLabeler")
 
     # ------------------------------------------------------------------
     # Keyboard shortcuts
     # ------------------------------------------------------------------
 
-    def keyPressEvent(self, event):
-        key = event.key()
-        if key == Qt.Key_I:
-            self._view_isp()
-        elif key == Qt.Key_T:
-            self._view_teaser()
-        elif key == Qt.Key_1:
-            self._quick_set("isp", True)
-        elif key == Qt.Key_2:
-            self._quick_set("isp", False)
-        elif key == Qt.Key_3:
-            self._quick_set("teaser", True)
-        elif key == Qt.Key_4:
-            self._quick_set("teaser", False)
-        elif key == Qt.Key_U:
-            self._select_next_unlabeled()
-        elif key == Qt.Key_S:
-            self._select_next()
-        else:
-            super().keyPressEvent(event)
+    def _setup_shortcuts(self):
+        QShortcut(QKeySequence("I"), self).activated.connect(self._view_isp)
+        QShortcut(QKeySequence("T"), self).activated.connect(self._view_teaser)
+        QShortcut(QKeySequence("Return"), self).activated.connect(self._view_overlay)
+        QShortcut(QKeySequence("Enter"), self).activated.connect(self._view_overlay)
+        QShortcut(QKeySequence("R"), self).activated.connect(lambda: (self._quick_set("isp", None), self._quick_set("teaser", None)))
+        QShortcut(QKeySequence("S"), self).activated.connect(self._select_next)
+        QShortcut(QKeySequence("N"), self).activated.connect(self._select_next_unlabeled)
+        QShortcut(QKeySequence("U"), self).activated.connect(lambda: (self._quick_set("isp", "unknown"), self._quick_set("teaser", "unknown")))
 
     # ------------------------------------------------------------------
     # Folder management
@@ -624,6 +591,14 @@ class ReconstructionLabelWindow(QMainWindow):
         self.tree_paths = scan_reconstruction_trees(self.root_dir)
         self.tree_names = list(self.tree_paths.keys())
 
+        self.folder_filter_combo.blockSignals(True)
+        self.folder_filter_combo.clear()
+        self.folder_filter_combo.addItem("All Folders", "")
+        folders = sorted(list(set(os.path.basename(t) for t in self.tree_names)))
+        for f in folders:
+            self.folder_filter_combo.addItem(f, f)
+        self.folder_filter_combo.blockSignals(False)
+
         self.setEnabled(True)
 
         self._populate_list()
@@ -631,6 +606,37 @@ class ReconstructionLabelWindow(QMainWindow):
 
         if self.tree_names:
             self.tree_list.setCurrentRow(0)
+            
+        self._restore_ui_state()
+
+    def _restore_ui_state(self):
+        geom = self.settings.value("geometry")
+        if geom:
+            self.restoreGeometry(geom)
+            
+        if not self.root_dir: return
+        
+        filter_text = self.settings.value(f"filter_{self.root_dir}", "")
+        if filter_text:
+            idx = self.folder_filter_combo.findText(filter_text)
+            if idx >= 0:
+                self.folder_filter_combo.setCurrentIndex(idx)
+                
+        last_tree = self.settings.value(f"last_tree_{self.root_dir}", "")
+        if last_tree:
+            for i in range(self.tree_list.count()):
+                if self.tree_list.item(i).data(Qt.UserRole) == last_tree:
+                    self.tree_list.setCurrentRow(i)
+                    return
+
+    def closeEvent(self, event):
+        self.settings.setValue("geometry", self.saveGeometry())
+        if self.root_dir:
+            self.settings.setValue(f"filter_{self.root_dir}", self.folder_filter_combo.currentText())
+            current_tree = self._current_tree()
+            if current_tree:
+                self.settings.setValue(f"last_tree_{self.root_dir}", current_tree)
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # List
@@ -638,9 +644,13 @@ class ReconstructionLabelWindow(QMainWindow):
 
     def _populate_list(self):
         self.tree_list.clear()
+        filter_val = self.folder_filter_combo.currentData()
         for tree in self.tree_names:
+            if filter_val and os.path.basename(tree) != filter_val:
+                continue
             item = self._make_list_item(tree)
             self.tree_list.addItem(item)
+        self._update_progress()
 
     def _make_list_item(self, tree: str) -> QListWidgetItem:
         rec = self.label_store.get_record(tree) if self.label_store else {"isp": None, "teaser": None}
@@ -660,24 +670,44 @@ class ReconstructionLabelWindow(QMainWindow):
     def _update_list_item(self, row: int):
         if row < 0 or row >= self.tree_list.count():
             return
-        tree = self.tree_names[row]
-        new_item = self._make_list_item(tree)
         old_item = self.tree_list.item(row)
+        tree = old_item.data(Qt.UserRole)
+        new_item = self._make_list_item(tree)
         old_item.setText(new_item.text())
         old_item.setForeground(new_item.foreground())
 
     def _update_progress(self):
-        if not self.tree_names:
+        total = self.tree_list.count()
+        if total == 0:
             self.progress_bar.setMaximum(1)
             self.progress_bar.setValue(0)
             self.progress_bar.setFormat("0 / 0 fully labeled (0%)")
             return
-        total = len(self.tree_names)
-        done = sum(1 for t in self.tree_names if self.label_store and self.label_store.is_fully_labeled(t))
+            
+        done = 0
+        for i in range(total):
+            item = self.tree_list.item(i)
+            if item:
+                tree = item.data(Qt.UserRole)
+                if self.label_store and self.label_store.is_fully_labeled(tree):
+                    done += 1
+                    
         pct = (done / total) * 100
         self.progress_bar.setMaximum(total)
         self.progress_bar.setValue(done)
         self.progress_bar.setFormat(f"{done} / {total} fully labeled ({pct:.1f}%)")
+
+        if self.label_store and hasattr(self, 'lbl_stats'):
+            stats = self.label_store._compute_stats()
+            stats_text = (
+                f"TEASER Unknowns: {stats.get('teaser_unknown', 0)}\n"
+                f"ICP Unknowns:    {stats.get('isp_unknown', 0)}\n\n"
+                f"True Positives:  {stats.get('true_positives', 0)}\n"
+                f"False Positives: {stats.get('false_positives', 0)}\n"
+                f"True Negatives:  {stats.get('true_negatives', 0)}\n"
+                f"False Negatives: {stats.get('false_negatives', 0)}"
+            )
+            self.lbl_stats.setText(stats_text)
 
     # ------------------------------------------------------------------
     # Selection
@@ -708,63 +738,32 @@ class ReconstructionLabelWindow(QMainWindow):
         self.lbl_tree_name.setText("<br>".join(parts))
         self.lbl_tree_name.setTextFormat(Qt.RichText)
 
-        self._updating_ui = True
-        self.isp_toggle.set_value(rec["isp"])
-        self.teaser_toggle.set_value(rec["teaser"])
-        self._updating_ui = False
-
     def _current_tree(self) -> Optional[str]:
-        row = self.tree_list.currentRow()
-        if row < 0 or row >= len(self.tree_names):
+        item = self.tree_list.currentItem()
+        if not item:
             return None
-        return self.tree_names[row]
+        return item.data(Qt.UserRole)
 
     # ------------------------------------------------------------------
     # Label application
     # ------------------------------------------------------------------
 
-    def _on_isp_changed(self, value: Optional[bool]):
-        if self._updating_ui:
-            return
+    def _quick_set(self, field: str, value: Optional[bool]):
+        """Set isp or teaser quickly."""
         tree = self._current_tree()
         if tree is None or self.label_store is None:
             return
-        rec = self.label_store.get_record(tree).copy()
-        rec["isp"] = value
-        self.label_store.set_record(tree, rec)
-        self._refresh_after_label()
-
-    def _on_teaser_changed(self, value: Optional[bool]):
-        if self._updating_ui:
-            return
-        tree = self._current_tree()
-        if tree is None or self.label_store is None:
-            return
-        rec = self.label_store.get_record(tree).copy()
-        rec["teaser"] = value
-        self.label_store.set_record(tree, rec)
-        self._refresh_after_label()
-
-    def _quick_set(self, field: str, value: bool):
-        """Set isp or teaser quickly without the radio widget emitting a change."""
-        tree = self._current_tree()
-        if tree is None or self.label_store is None:
-            return
+            
+        was_fully_labeled = self.label_store.is_fully_labeled(tree)
+        
         rec = self.label_store.get_record(tree).copy()
         rec[field] = value
         self.label_store.set_record(tree, rec)
 
-        self._updating_ui = True
-        if field == "isp":
-            self.isp_toggle.set_value(value)
-        else:
-            self.teaser_toggle.set_value(value)
-        self._updating_ui = False
-
         self._refresh_after_label()
 
-        # Auto-advance once fully labeled
-        if self.label_store.is_fully_labeled(tree):
+        # Auto-advance once fully labeled (only if it wasn't already)
+        if not was_fully_labeled and self.label_store.is_fully_labeled(tree):
             self._select_next_unlabeled()
 
     def _refresh_after_label(self):
@@ -788,8 +787,9 @@ class ReconstructionLabelWindow(QMainWindow):
             return
         idx = self.tree_list.currentRow() + 1
         action = open3d_viewer(path, f"[{idx}/{len(self.tree_names)}] ISP/ICP  — {tree}")
-        if action in ("true", "false"):
-            self._quick_set("isp", action == "true")
+        if action in ("true", "false", "unknown"):
+            val = True if action == "true" else False if action == "false" else "unknown"
+            self._quick_set("isp", val)
         elif action == "skip":
             self._select_next()
 
@@ -805,8 +805,43 @@ class ReconstructionLabelWindow(QMainWindow):
             return
         idx = self.tree_list.currentRow() + 1
         action = open3d_viewer(path, f"[{idx}/{len(self.tree_names)}] TEASER  — {tree}")
-        if action in ("true", "false"):
-            self._quick_set("teaser", action == "true")
+        if action in ("true", "false", "unknown"):
+            val = True if action == "true" else False if action == "false" else "unknown"
+            self._quick_set("teaser", val)
+        elif action == "skip":
+            self._select_next()
+
+    def _view_overlay(self):
+        tree = self._current_tree()
+        if tree is None:
+            return
+        paths = self.tree_paths.get(tree, {})
+        to_load = []
+        colors = []
+        if "icp" in paths:
+            to_load.append(paths["icp"])
+            colors.append([0.0, 0.706, 0.847])  # Sky Blue: #00B4D8
+        if "teaser" in paths:
+            to_load.append(paths["teaser"])
+            colors.append([1.0, 0.820, 0.400])  # Golden Yellow: #FFD166
+        
+        if not to_load:
+            QMessageBox.warning(self, "No Files", f"No reconstructions found for:\n{tree}")
+            return
+            
+        idx = self.tree_list.currentRow() + 1
+        action = open3d_viewer(to_load, f"[{idx}/{len(self.tree_names)}] OVERLAY (ISP + TEASER)  — {tree}", colors=colors)
+        if action in ("true", "false", "unknown"):
+            val = True if action == "true" else False if action == "false" else "unknown"
+            if self.label_store:
+                was_fully_labeled = self.label_store.is_fully_labeled(tree)
+                rec = self.label_store.get_record(tree).copy()
+                rec["isp"] = val
+                rec["teaser"] = val
+                self.label_store.set_record(tree, rec)
+                self._refresh_after_label()
+                if not was_fully_labeled and self.label_store.is_fully_labeled(tree):
+                    self._select_next_unlabeled()
         elif action == "skip":
             self._select_next()
 
@@ -824,10 +859,13 @@ class ReconstructionLabelWindow(QMainWindow):
     def _select_next_unlabeled(self):
         current = self.tree_list.currentRow()
         for i in list(range(current + 1, self.tree_list.count())) + list(range(0, current + 1)):
-            tree = self.tree_names[i]
+            item = self.tree_list.item(i)
+            if not item:
+                continue
+            tree = item.data(Qt.UserRole)
             if self.label_store and not self.label_store.is_fully_labeled(tree):
                 self.tree_list.setCurrentRow(i)
-                self.tree_list.scrollToItem(self.tree_list.item(i))
+                self.tree_list.scrollToItem(item)
                 return
 
     # ------------------------------------------------------------------
