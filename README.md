@@ -114,14 +114,17 @@ This toolkit also contains various graphical tools for manual annotation and dat
 4. **Review Cluster (Stage 3)**: The clustered branch is displayed in orange. Press **C** to accept the cluster and save the annotation to a JSON file.
 
 ### Reconstruction Labeling (`ReconstructionLabeler.py`)
-A tool for visually reviewing the quality of merged point-cloud reconstructions.
+A tool for visually reviewing the quality of merged point-cloud reconstructions. We specifically engineered this viewer for long labeling sessions by focusing on ergonomics and eye strain reduction.
 1. Select the root dataset folder.
-2. For each tree, view the ICP reconstruction (`I`), the TEASER reconstruction (`T`), or overlay both (`Enter`). 
+2. For each tree, view the ICP reconstruction (`I`), the TEASER reconstruction (`T`), or overlay both (`Enter`).
+   - **Ergonomic Viewing**: The 3D viewer uses a darker, non-red color palette designed specifically to prevent eye strain.
+   - **Enhanced Depth Perception**: The viewer renders point clouds with a lightweight, non-intensive shadow effect to make organic branch textures easier to read.
 3. Assign Labels: Press `T` (Good), `F` (Bad), or `U` (Unsure).
-4. Press `N` to jump to the next unlabeled tree.
+4. Press `N` to jump to the next unlabeled tree. The dynamic progress bar will instantly update to reflect your labeling status.
 
 ### Filtering & Preprocessing (`FilterExplorer.py` / `SceneLabeler.py`)
 - **FilterExplorer.py**: A GUI tool to browse artifact-labeled point clouds and apply modular flying-pixel/outlier filters. Features a mathematically sound angle-based shadow point filter.
+  - **Selective Filtering Workflow**: When you run the filter, the GUI allows you to select a specific label. The algorithm will strictly filter files matching that label, while seamlessly copying all remaining unlabeled files over, perfectly preserving your original directory structure (saving the output to an `Archive_Filtered` folder).
 - **SceneLabeler.py**: A standalone rapid keyboard-driven tool for assigning high-level scene categories (e.g., "Grass", "Artifact") to entire `.ply` scenes.
 
 ---
