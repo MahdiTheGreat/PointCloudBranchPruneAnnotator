@@ -26,7 +26,7 @@ SemanticScholarSearch.py
 
 # Scratch files and tests
 scratch/
-results_trials200_trees30
+papers/
 
 # Ignore contents of Archive directories, but keep specific metadata files
 Archive*/*
@@ -36,5 +36,4 @@ Archive_Filtered/helios/*
 !Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_After.csv
 !Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_Before.csv
 
-Archive.zip
-createOnePCDfromMultipleDepthImages_Teaser.py
+papers.md

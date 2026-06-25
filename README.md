@@ -146,4 +146,6 @@ uv run Annotator.py
 > **Platform Note:** Open3D only provides pre-built wheels for **64-bit Windows** (`AMD64`) and **64-bit Linux** (`x86_64`). Running on 32-bit systems or macOS is not supported.
 
 ## Windows Executable
-A standalone Windows executable can be built using the provided `build_windows.bat` script. This bundles the Python runtime and all dependencies into a single portable folder (`dist\PointCloudBranchPruneAnnotator`), requiring no installation by end users.
+Standalone Windows executables can be built using the provided `build_windows.bat` script. This bundles the Python runtime and all heavy dependencies into a single, highly efficient portable folder (`builtApplication\PointCloudTools`), requiring no installation by end users.
+
+By modifying the `build_apps.spec` file, you can easily configure which scripts are built (e.g., `Annotator.py`, `FilterExplorer.py`). They will all compile into this same `PointCloudTools` folder and share the large dependencies, giving you additional executables without multiplying disk space usage!
