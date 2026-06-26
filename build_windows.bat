@@ -26,9 +26,9 @@ if %errorlevel% neq 0 (
 
 echo.
 echo [2/3] Building executable with PyInstaller...
-REM We use build_apps.spec to efficiently bundle multiple scripts sharing the same dependencies
+REM We use PointCloudBranchPruneAnnotator.spec to efficiently bundle multiple scripts sharing the same dependencies
 REM --noconfirm overwrites existing build directories without prompting
-call uv run pyinstaller --noconfirm --distpath "builtApplication" build_apps.spec
+call uv run pyinstaller --noconfirm --distpath "builtApplication" PointCloudBranchPruneAnnotator.spec
 if %errorlevel% neq 0 (
     echo [Error] PyInstaller build failed.
     pause

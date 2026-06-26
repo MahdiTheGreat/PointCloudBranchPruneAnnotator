@@ -145,7 +145,31 @@ uv run Annotator.py
 
 > **Platform Note:** Open3D only provides pre-built wheels for **64-bit Windows** (`AMD64`) and **64-bit Linux** (`x86_64`). Running on 32-bit systems or macOS is not supported.
 
+## Running via Docker (Linux)
+
+For a fully isolated environment that avoids complex system dependencies (especially Qt/X11 requirements), you can use the provided `Dockerfile` and `run_docker.sh` wrapper script. 
+
+The `run_docker.sh` script automatically:
+1. Builds the Docker image.
+2. Detects and enables NVIDIA GPU support if available.
+3. Forwards your X11 display so the GUI renders directly on your host machine.
+4. Mounts your dataset folder into the container.
+
+### How to use:
+
+```bash
+# Usage: ./run_docker.sh <SCRIPT_TO_RUN> [path/to/dataset]
+
+# Example 1: Run the main annotator with the default example_data
+./run_docker.sh Annotator.py
+
+# Example 2: Run a specific tool and mount your custom dataset folder
+./run_docker.sh SceneLabeler.py ./Archive
+```
+
+Available GUI scripts supported by this container include `Annotator.py`, `SceneLabeler.py`, and `FilterExplorer.py`.
+
 ## Windows Executable
 Standalone Windows executables can be built using the provided `build_windows.bat` script. This bundles the Python runtime and all heavy dependencies into a single, highly efficient portable folder (`builtApplication\PointCloudTools`), requiring no installation by end users.
 
-By modifying the `build_apps.spec` file, you can easily configure which scripts are built (e.g., `Annotator.py`, `FilterExplorer.py`). They will all compile into this same `PointCloudTools` folder and share the large dependencies, giving you additional executables without multiplying disk space usage!
+By modifying the `PointCloudBranchPruneAnnotator.spec` file, you can easily configure which scripts are built (e.g., `Annotator.py`, `FilterExplorer.py`). They will all compile into this same `PointCloudTools` folder and share the large dependencies, giving you additional executables without multiplying disk space usage!
