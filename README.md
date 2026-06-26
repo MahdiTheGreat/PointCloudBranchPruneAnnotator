@@ -462,7 +462,7 @@ Unlike older pipelines, this script reads `.ply` files directly without needing 
 1. **TEASER++ Registration**: Uses the optimized parameters (from `teaser_best_params.json`) to perform a fast, robust global alignment.
 2. **ICP Refinement (Iterative Closest Point)**: Fine-tunes the local alignment for sub-millimeter precision.
 
-It progressively accumulates all scans into a single, highly detailed 3D model and saves both the TEASER++ and ICP merged point clouds into the `reconstruction_Voxel002` or `reconstruction` folder.
+It progressively accumulates all scans into a single, highly detailed 3D model and saves both the TEASER++ and ICP merged point clouds into the `reconstruction_Voxel002` or `reconstruction` folder. Additionally, this script generates detailed metric CSV files (e.g., `AboutTEASER_and_ICP__perTree_Voxel002_After.csv` and `AboutTEASER_and_ICP__perTree_Voxel002_Before.csv`) that log the frame-by-frame registration performance metrics (such as fitness, RMSE, and transformation matrices) for both algorithms.
 
 ---
 
@@ -485,12 +485,12 @@ Significant progress has been made on the data preprocessing and preparation sid
 1. **Scene Labeling Completed**: The scene labeling of all the data has been fully completed. Every scan has been properly categorized and reviewed using the scene labeler tool, with the results persistently stored in `scene_labels.json` at the dataset root.
 2. **Artifact Removal & Filtering Verified**: The preprocessing we did to remove artifacts (such as flying pixels and shadow points) in `FilterExplorer.py` has been successfully implemented. It works exactly as intended and has been thoroughly tested on the labeled datasets to produce high-fidelity filtered point clouds.
 3. **Reconstruction Labeling (Partially Completed)**: Reconstruction labeling has been started and the labels are stored in `reconstruction_labels.json` at the dataset root. However, this process was paused mid-way. We discovered that while TEASER significantly outperformed ICP on the "after-prune" captures, it actually performed worse on the initial "before-prune" captures. Labeling was therefore suspended so we could focus on improving TEASER's robustness across all capture types.
-
+4. **Metrics Generation (CSV Files)**: During the point cloud merging process, `createOnePCDfromMultiplePLYs_Helios_Teaser.py` was used to generate detailed performance metrics for every individual frame registration. These frame-by-frame results are saved as CSV files (e.g., `AboutTEASER_and_ICP__perTree_Voxel002_After.csv` and `AboutTEASER_and_ICP__perTree_Voxel002_Before.csv`) in the dataset archive.
 ---
 
 ## 🛠️ 13. TODO: Marker Extractor Issues & Next Steps
 
-We are currently facing significant challenges with the **MarkerExtractor** (`MarkerExtractor.py`), which is responsible for detecting the 6D pose of physical fiducial markers (3D QR boards) to serve as ground-truth for registration optimization.
+We are currently facing significant challenges with the **MarkerExtractor** (`MarkerExtractor.py`), which is responsible for detecting the 6D pose of physical fiducial markers (3D QR boards) to serve as ground-truth for registration optimization and defining an error function.
 
 ### Algorithms Attempted So Far:
 1. **Multi-Start ICP (Template Matching)**: Attempts to geometrically align an STL template of the marker using structural features (square and L-shaped bumps).
