@@ -453,6 +453,7 @@ def review_cuboid(
     if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
+        opt.light_on = True
 
     vis.register_key_callback(ord('C'), on_confirm)
     vis.register_key_callback(ord('X'), on_discard)
@@ -526,6 +527,7 @@ def review_cluster(pcd: o3d.geometry.PointCloud, cluster_idxs: np.ndarray, seed_
     if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
+        opt.light_on = True
 
     vis.register_key_callback(ord('C'), on_confirm)
     vis.register_key_callback(ord('X'), on_discard)
@@ -552,6 +554,7 @@ def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") 
     if opt:
         opt.point_size = 2.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
+        opt.light_on = True
         
     vc = _vis_global.get_view_control()
     if vc is not None:
@@ -1071,6 +1074,11 @@ class BranchAnnotationWindow(QMainWindow):
         if len(pcd.points) == 0:
             QMessageBox.warning(self, "Empty File", f"{ply_name} contains no points.")
             return False
+
+        # Fast normal estimation for cheap shading/shadow effect
+        if not pcd.has_normals():
+            pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamKNN(knn=10))
+            pcd.orient_normals_towards_camera_location(pcd.get_center() + np.array([0, 0, 10]))
 
         # Calculate average point distance to set dynamic sizing
         distances = pcd.compute_nearest_neighbor_distance()

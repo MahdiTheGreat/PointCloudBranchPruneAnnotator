@@ -5,7 +5,6 @@ build/
 builtApplication/
 wheels/
 *.egg-info
-*.spec
 
 # Virtual environments
 .venv/
@@ -26,7 +25,6 @@ SemanticScholarSearch.py
 
 # Scratch files and tests
 scratch/
-papers/
 
 # Ignore contents of Archive directories, but keep specific metadata files
 Archive*/*

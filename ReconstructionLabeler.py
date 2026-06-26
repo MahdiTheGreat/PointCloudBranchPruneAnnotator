@@ -9,7 +9,7 @@ Each tree has two independent reconstruction outputs:
   • *_merged_icp.ply      – ICP-refined result
 
 For every such pair the user assigns two independent boolean labels:
-  • isp    – whether the ISP (ICP) reconstruction is acceptable  (true / false)
+  • icp    – whether the ICP (ICP) reconstruction is acceptable  (true / false)
   • teaser – whether the TEASER reconstruction is acceptable     (true / false)
 
 Labels are persisted in  <root>/reconstruction_labels.json
@@ -49,7 +49,7 @@ if sys.platform.startswith("linux"):
 # Data model
 # ---------------------------------------------------------------------------
 
-# A label record for one tree:  {"isp": bool|str|None, "teaser": bool|str|None}
+# A label record for one tree:  {"icp": bool|str|None, "teaser": bool|str|None}
 from typing import Union
 LabelRecord = Dict[str, Union[bool, str, None]]
 
@@ -80,7 +80,7 @@ class ReconstructionLabelStore:
     def __init__(self, root_dir: str):
         self.root_dir = os.path.abspath(root_dir)
         self.json_path = os.path.join(self.root_dir, "reconstruction_labels.json")
-        # key = tree_name (str), value = {"isp": bool|None, "teaser": bool|None}
+        # key = tree_name (str), value = {"icp": bool|None, "teaser": bool|None}
         self.labels: Dict[str, LabelRecord] = {}
         self.load()
 
@@ -94,7 +94,7 @@ class ReconstructionLabelStore:
                 self.labels = {}
                 for tree, rec in raw.items():
                     self.labels[tree] = {
-                        "isp":    _str_to_none(rec.get("isp", "unlabeled")),
+                        "icp":    _str_to_none(rec.get("icp", "unlabeled")),
                         "teaser": _str_to_none(rec.get("teaser", "unlabeled")),
                     }
             except Exception as e:
@@ -105,19 +105,19 @@ class ReconstructionLabelStore:
 
     def _compute_stats(self) -> dict:
         total = len(self.labels)
-        isp_true    = sum(1 for r in self.labels.values() if r["isp"] is True)
-        isp_false   = sum(1 for r in self.labels.values() if r["isp"] is False)
+        isp_true    = sum(1 for r in self.labels.values() if r["icp"] is True)
+        isp_false   = sum(1 for r in self.labels.values() if r["icp"] is False)
         teaser_true  = sum(1 for r in self.labels.values() if r["teaser"] is True)
         teaser_false = sum(1 for r in self.labels.values() if r["teaser"] is False)
         
         # Additional metrics
-        isp_unknown = sum(1 for r in self.labels.values() if r["isp"] == "unknown" or r["isp"] is None)
+        isp_unknown = sum(1 for r in self.labels.values() if r["icp"] == "unknown" or r["icp"] is None)
         teaser_unknown = sum(1 for r in self.labels.values() if r["teaser"] == "unknown" or r["teaser"] is None)
         
-        tp = sum(1 for r in self.labels.values() if r["isp"] is True and r["teaser"] is True)
-        fp = sum(1 for r in self.labels.values() if r["isp"] is False and r["teaser"] is True)
-        tn = sum(1 for r in self.labels.values() if r["isp"] is False and r["teaser"] is False)
-        fn = sum(1 for r in self.labels.values() if r["isp"] is True and r["teaser"] is False)
+        tp = sum(1 for r in self.labels.values() if r["icp"] is True and r["teaser"] is True)
+        fp = sum(1 for r in self.labels.values() if r["icp"] is False and r["teaser"] is True)
+        tn = sum(1 for r in self.labels.values() if r["icp"] is False and r["teaser"] is False)
+        fn = sum(1 for r in self.labels.values() if r["icp"] is True and r["teaser"] is False)
 
         return {
             "total_labeled_trees": total,
@@ -136,7 +136,7 @@ class ReconstructionLabelStore:
     def save(self):
         serializable = {
             tree: {
-                "isp":    _none_to_str(rec["isp"]),
+                "icp":    _none_to_str(rec["icp"]),
                 "teaser": _none_to_str(rec["teaser"]),
             }
             for tree, rec in self.labels.items()
@@ -156,10 +156,10 @@ class ReconstructionLabelStore:
 
     # ------------------------------------------------------------------
     def get_record(self, tree: str) -> LabelRecord:
-        return self.labels.get(tree, {"isp": None, "teaser": None})
+        return self.labels.get(tree, {"icp": None, "teaser": None})
 
     def set_record(self, tree: str, rec: LabelRecord):
-        if rec.get("isp") is None and rec.get("teaser") is None:
+        if rec.get("icp") is None and rec.get("teaser") is None:
             self.labels.pop(tree, None)
         else:
             self.labels[tree] = rec
@@ -169,13 +169,13 @@ class ReconstructionLabelStore:
         rec = self.labels.get(tree)
         if rec is None:
             return False
-        return rec["isp"] is not None and rec["teaser"] is not None
+        return rec["icp"] is not None and rec["teaser"] is not None
 
     def is_any_labeled(self, tree: str) -> bool:
         rec = self.labels.get(tree)
         if rec is None:
             return False
-        return rec["isp"] is not None or rec["teaser"] is not None
+        return rec["icp"] is not None or rec["teaser"] is not None
 
 
 # ---------------------------------------------------------------------------
@@ -368,9 +368,9 @@ def _bool_icon(v: Union[bool, str, None]) -> str:
 
 
 def _record_icon(rec: LabelRecord) -> str:
-    isp_icon    = _bool_icon(rec["isp"])
+    isp_icon    = _bool_icon(rec["icp"])
     teaser_icon = _bool_icon(rec["teaser"])
-    return f"ISP:{isp_icon}  TEASER:{teaser_icon}"
+    return f"ICP:{isp_icon}  TEASER:{teaser_icon}"
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +380,7 @@ def _record_icon(rec: LabelRecord) -> str:
 class ReconstructionLabelWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Reconstruction Labeler  (TEASER / ISP)")
+        self.setWindowTitle("Reconstruction Labeler  (TEASER / ICP)")
         self.setGeometry(100, 100, 1200, 760)
         self.setMinimumSize(900, 600)
 
@@ -411,7 +411,7 @@ class ReconstructionLabelWindow(QMainWindow):
         title.setStyleSheet("color: #3498db;")
         root_layout.addWidget(title)
 
-        subtitle = QLabel("Label ISP (ICP) and TEASER reconstruction quality per tree  |  true = good,  false = bad")
+        subtitle = QLabel("Label ICP (ICP) and TEASER reconstruction quality per tree  |  true = good,  false = bad")
         subtitle.setStyleSheet("color: #888; font-size: 10pt;")
         root_layout.addWidget(subtitle)
 
@@ -452,7 +452,7 @@ class ReconstructionLabelWindow(QMainWindow):
         list_layout = QVBoxLayout(list_grp)
 
         legend = QLabel(
-            "ISP = ICP reconstruction   |   TEASER = TEASER++ reconstruction\n"
+            "ICP = ICP reconstruction   |   TEASER = TEASER++ reconstruction\n"
             "Color: green = fully labeled    yellow = partially labeled    white = unlabeled"
         )
         legend.setStyleSheet("color: #888; font-size: 9pt;")
@@ -497,7 +497,7 @@ class ReconstructionLabelWindow(QMainWindow):
 
         hint = QLabel(
             "Keyboard shortcuts:\n"
-            "  I = view ISP cloud         T = view TEASER cloud\n"
+            "  I = view ICP cloud         T = view TEASER cloud\n"
             "  Enter = Overlay both       R = Remove labels\n"
             "  S = next tree              N = next unlabeled\n"
             "  U = mark both unknown\n"
@@ -563,10 +563,10 @@ class ReconstructionLabelWindow(QMainWindow):
         QShortcut(QKeySequence("T"), self).activated.connect(self._view_teaser)
         QShortcut(QKeySequence("Return"), self).activated.connect(self._view_overlay)
         QShortcut(QKeySequence("Enter"), self).activated.connect(self._view_overlay)
-        QShortcut(QKeySequence("R"), self).activated.connect(lambda: (self._quick_set("isp", None), self._quick_set("teaser", None)))
+        QShortcut(QKeySequence("R"), self).activated.connect(lambda: (self._quick_set("icp", None), self._quick_set("teaser", None)))
         QShortcut(QKeySequence("S"), self).activated.connect(self._select_next)
         QShortcut(QKeySequence("N"), self).activated.connect(self._select_next_unlabeled)
-        QShortcut(QKeySequence("U"), self).activated.connect(lambda: (self._quick_set("isp", "unknown"), self._quick_set("teaser", "unknown")))
+        QShortcut(QKeySequence("U"), self).activated.connect(lambda: (self._quick_set("icp", "unknown"), self._quick_set("teaser", "unknown")))
 
     # ------------------------------------------------------------------
     # Folder management
@@ -653,7 +653,7 @@ class ReconstructionLabelWindow(QMainWindow):
         self._update_progress()
 
     def _make_list_item(self, tree: str) -> QListWidgetItem:
-        rec = self.label_store.get_record(tree) if self.label_store else {"isp": None, "teaser": None}
+        rec = self.label_store.get_record(tree) if self.label_store else {"icp": None, "teaser": None}
         icon_str = _record_icon(rec)
         text = f"{icon_str}   {tree}"
         item = QListWidgetItem(text)
@@ -727,7 +727,7 @@ class ReconstructionLabelWindow(QMainWindow):
 
         parts = [f"<b>{tree}</b>"]
         if "icp" in paths:
-            parts.append(f"<span style='color:#aaa;font-size:9pt;'>ISP: {paths['icp']}</span>")
+            parts.append(f"<span style='color:#aaa;font-size:9pt;'>ICP: {paths['icp']}</span>")
         else:
             parts.append("<span style='color:#c0392b;'>⚠ No ICP file found</span>")
         if "teaser" in paths:
@@ -749,7 +749,7 @@ class ReconstructionLabelWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _quick_set(self, field: str, value: Optional[bool]):
-        """Set isp or teaser quickly."""
+        """Set icp or teaser quickly."""
         tree = self._current_tree()
         if tree is None or self.label_store is None:
             return
@@ -786,10 +786,10 @@ class ReconstructionLabelWindow(QMainWindow):
                                 f"No ICP reconstruction file found for:\n{tree}")
             return
         idx = self.tree_list.currentRow() + 1
-        action = open3d_viewer(path, f"[{idx}/{len(self.tree_names)}] ISP/ICP  — {tree}")
+        action = open3d_viewer(path, f"[{idx}/{len(self.tree_names)}] ICP/ICP  — {tree}")
         if action in ("true", "false", "unknown"):
             val = True if action == "true" else False if action == "false" else "unknown"
-            self._quick_set("isp", val)
+            self._quick_set("icp", val)
         elif action == "skip":
             self._select_next()
 
@@ -830,13 +830,13 @@ class ReconstructionLabelWindow(QMainWindow):
             return
             
         idx = self.tree_list.currentRow() + 1
-        action = open3d_viewer(to_load, f"[{idx}/{len(self.tree_names)}] OVERLAY (ISP + TEASER)  — {tree}", colors=colors)
+        action = open3d_viewer(to_load, f"[{idx}/{len(self.tree_names)}] OVERLAY (ICP + TEASER)  — {tree}", colors=colors)
         if action in ("true", "false", "unknown"):
             val = True if action == "true" else False if action == "false" else "unknown"
             if self.label_store:
                 was_fully_labeled = self.label_store.is_fully_labeled(tree)
                 rec = self.label_store.get_record(tree).copy()
-                rec["isp"] = val
+                rec["icp"] = val
                 rec["teaser"] = val
                 self.label_store.set_record(tree, rec)
                 self._refresh_after_label()
@@ -883,13 +883,13 @@ class ReconstructionLabelWindow(QMainWindow):
         try:
             with open(save_path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
-                writer.writerow(["tree", "isp", "teaser", "icp_path", "teaser_path"])
+                writer.writerow(["tree", "icp", "teaser", "icp_path", "teaser_path"])
                 for tree in self.tree_names:
                     rec = self.label_store.get_record(tree)
                     paths = self.tree_paths.get(tree, {})
                     writer.writerow([
                         tree,
-                        _none_to_str(rec["isp"]),
+                        _none_to_str(rec["icp"]),
                         _none_to_str(rec["teaser"]),
                         paths.get("icp", ""),
                         paths.get("teaser", ""),
