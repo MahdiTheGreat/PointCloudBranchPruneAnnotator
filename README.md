@@ -197,14 +197,23 @@ Every time a file is loaded, the application measures the **median** nearest-nei
 
 **Why median instead of mean?** The median is robust to isolated noise and outlier points that would otherwise inflate the threshold significantly.
 
-**Known limitation — non-uniform point clouds:** `compute_nearest_neighbor_distance()` returns the distance to each point's single nearest neighbour. On point clouds where density varies significantly (e.g., a very dense trunk scan combined with sparse outer branches), the *median* of these distances will be dominated by the densest region of the cloud. This causes the auto-computed radius to be **too small** for sparse branch sections, potentially causing the clusterer to fail to connect distant-but-connected points on those sections. If this happens:
-- Increase the **Radius Mult** (or **Eps Mult**) spinner in the Clustering Settings panel to compensate.
-- Or re-annotate after downsampling the dense region of the point cloud to make density more uniform.
+**Known limitation — non-uniform point clouds & gaps:** `compute_nearest_neighbor_distance()` returns the distance to each point's single nearest neighbour. On point clouds where density varies significantly (e.g., a very dense trunk scan combined with sparse outer branches), the *median* of these distances will be dominated by the densest region of the cloud. This causes the auto-computed radius to be **too small** for sparse branch sections, or sometimes unable to cross empty gaps caused by sensor noise. If the clusterer fails to connect distant-but-connected points:
+- Increase the **Radius Mult** (or **Eps Mult**) spinner in the Clustering Settings panel to compensate (e.g., from `4.0` to `5.0` or `6.0`).
+- **Best Practice Workflow**: Leave the default at `4.0` for most branches. A tight radius cleanly isolates branches at forks. Only increase it when you specifically encounter a gap that stops the clustering halfway. Once that difficult branch is saved, return the multiplier to `4.0`. Keeping the multiplier too high globally increases the risk of the algorithm leaping across empty space and accidentally merging two separate, neighboring branches together.
+- Alternatively, re-annotate after downsampling the dense region of the point cloud to make density more uniform.
+
+**Why does the cut-plane thickness scale, but not the gripper width?**
+- **`cuboid_height` (Cut-Plane Thickness) Scales with Density**: The thickness of the virtual cut-plane scales dynamically with the point density to ensure it acts as a solid, impenetrable wall. If the cloud is sparse and the cut-plane is too thin, the clustering algorithm might slip through the gaps.
+- **`CUBOID_SIDE` (Gripper Width) is Fixed Physical Scale**: The width of the cuboid represents the physical opening of your real-world robotic gripper (default: 8cm) and the physical thickness of the branch (3-5cm). This is a real-world physical dimension. If we scaled it by the camera's resolution, a high-resolution scan would shrink the virtual gripper to the size of a needle, making it impossible to fit a physical branch inside it. Keeping it at a fixed 8cm ensures it accurately represents the physical tool regardless of point cloud density.
 
 #### 2. Graph-Based Branch Clustering
 The primary clustering mechanism is a **Radius Graph** (connected-components), with DBSCAN available as a legacy alternative:
 1. **Graph Construction**: The algorithm creates a graph connecting any two points closer than the radius threshold, preventing the cluster from leaping across gaps between adjacent branches.
 2. **Connected Components**: The virtual cuboid severs the branch from the trunk via half-space exclusion. The algorithm then floods out from the seed point through the graph, stopping precisely at the cut-plane and cleanly isolating the target branch.
+
+**Legacy DBSCAN Parameters (if selected):**
+- **Epsilon (radius)**: The maximum distance between two samples for one to be considered as in the neighborhood of the other. Increase this if branches appear fragmented.
+- **Min. samples**: The number of samples (or total weight) in a neighborhood for a point to be considered as a core point. Increase this to ignore small noisy regions.
 
 #### 3. Half-Space Exclusion (Clean Cuts)
 Before running the clusterer, the application masks out the entire half-space on the opposite side of the cut-plane from the seed point. Points that fall exactly *on* the cut-plane are also excluded (using `<= 0` rather than `< 0`), preventing any cross-cut bleed.

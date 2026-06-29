@@ -1,0 +1,938 @@
+{
+  "version": 1,
+  "stats": {
+    "total_labeled_trees": 230,
+    "isp_true": 126,
+    "isp_false": 71,
+    "teaser_true": 133,
+    "teaser_false": 59,
+    "isp_unknown": 33,
+    "teaser_unknown": 38,
+    "true_positives": 76,
+    "false_positives": 43,
+    "true_negatives": 17,
+    "false_negatives": 31
+  },
+  "labels": {
+    "tree_0_V_0000": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0000/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0001/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0002/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0003/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0004/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0005/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0006/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0007/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0008/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0009/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0010/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0011/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0012/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0013/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0014/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0015/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0016/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0017/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "B/tree_0_V_0000/Filtered__noGrass/captures": {
+      "isp": "false",
+      "teaser": "unlabeled"
+    },
+    "A/tree_0_V_0018/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0019/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0020/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0021/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0022/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0023/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0024/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0025/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0026/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0027/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0028/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0029/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0030/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0031/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0032/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0033/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0034/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0035/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0036/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0037/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0038/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0039/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0040/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0041/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0042/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0043/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0044/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0045/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0046/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0047/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0048/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0049/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0050/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0051/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0052/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0053/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0054/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0055/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0056/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0057/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0058/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0059/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0060/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0061/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0062/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0063/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0064/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0065/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0066/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0067/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0068/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0069/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0070/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0071/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0072/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0073/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0074/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0075/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0076/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0077/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0078/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0079/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0080/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0081/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0082/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0083/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0084/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0085/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0086/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0087/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0088/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0089/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0090/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0091/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0092/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0093/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0094/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0095/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0096/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0097/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0098/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0099/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0100/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0101/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0102/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0103/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0104/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0105/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0106/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0107/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0108/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0109/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0110/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0111/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0112/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0113/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0114/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0115/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0116/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0117/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0118/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0119/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0120/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0121/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0122/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0123/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0124/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0125/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0126/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0127/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0128/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0129/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unknown"
+    },
+    "A/tree_0_V_0130/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0131/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0132/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0133/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0134/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0135/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0136/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0137/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0138/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0139/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0140/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0141/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0142/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0143/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0144/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0145/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0146/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0147/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0148/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0149/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0150/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0151/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0152/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0153/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0154/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0155/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0156/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0157/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0158/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0159/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0160/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0161/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0162/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0163/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0164/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0165/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0166/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0167/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0168/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0169/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0170/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0171/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0172/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0173/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0174/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0175/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0176/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0177/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "A/tree_0_V_0178/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "A/tree_0_V_0179/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "true"
+    },
+    "B/tree_0_V_0000/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0001/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0002/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0003/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0004/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "B/tree_0_V_0005/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0006/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0007/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0008/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0009/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0010/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0011/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0019/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0023/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0024/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0025/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0026/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0028/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0031/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0036/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0012/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0013/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0014/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "true"
+    },
+    "B/tree_0_V_0015/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0016/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0017/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "false"
+    },
+    "B/tree_0_V_0018/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0020/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0021/Filtered__noGrass/marker_captures": {
+      "isp": "unknown",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0022/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0027/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0029/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0030/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0032/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0033/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0034/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0035/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0037/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0038/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0039/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0040/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0041/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0042/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0043/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0044/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0045/Filtered__noGrass/marker_captures": {
+      "isp": "false",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0046/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    },
+    "B/tree_0_V_0047/Filtered__noGrass/marker_captures": {
+      "isp": "true",
+      "teaser": "unlabeled"
+    }
+  }
+}

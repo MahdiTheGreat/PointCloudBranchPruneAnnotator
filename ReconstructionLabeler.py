@@ -248,7 +248,9 @@ def open3d_viewer(ply_paths, title: str, colors=None) -> str:
                     pcd.colors = o3d.utility.Vector3dVector(pts_colors)
             
             # Fast normal estimation for cheap shading/shadow effect
-            if not pcd.has_normals():
+            # Re-estimate if normals are completely absent, or if they exist but are all zeros [0,0,0]
+            has_valid_normals = pcd.has_normals() and np.abs(np.asarray(pcd.normals)[0]).sum() > 1e-6
+            if not has_valid_normals:
                 pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamKNN(knn=10))
                 pcd.orient_normals_towards_camera_location(pcd.get_center() + np.array([0, 0, 10]))
                 

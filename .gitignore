@@ -33,5 +33,6 @@ Archive*/*
 Archive_Filtered/helios/*
 !Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_After.csv
 !Archive_Filtered/helios/AboutTEASER_and_ICP__perTree_Voxel002_Before.csv
+!Archive_Filtered/helios/reconstruction_labels.json
 
 papers.md
