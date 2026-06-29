@@ -339,7 +339,7 @@ def review_cuboid(
         "right":    np.array([1.0, 0.0, 0.0]),
         "zoom":     0.05,
     }
-    width_state = [start_side]
+    height_state = [height]
 
     # Ensure orthogonal initial frame
     if abs(np.dot(state["fwd"], state["up"])) > 0.99:
@@ -361,17 +361,14 @@ def review_cuboid(
 
     def on_discard(vis):
         action[0] = "discard"
-        vis.close()
         return False
 
     def on_confirm(vis):
         action[0] = "confirm"
-        vis.close()
         return False
 
     def on_skip(vis):
         action[0] = "skip"
-        vis.close()
         return False
 
     def on_recenter_camera(vis):
@@ -403,24 +400,27 @@ def review_cuboid(
             return False
         return cb
 
-    def get_resize_cb(delta_side):
+    def get_resize_cb(delta_height):
         def cb(vis):
-            new_side = max(0.01, width_state[0] + delta_side)
-            width_state[0] = new_side
+            nonlocal cuboid_mesh
+            new_height = max(0.01, height_state[0] + delta_height)
+            height_state[0] = new_height
+            print(f"Resizing gripper thickness to {new_height:.3f} (delta: {delta_height})")
             R_current = np.column_stack((state["right"], state["up"], state["fwd"]))
-            new_mesh = create_cuboid_mesh(state["pos"], state["fwd"], height=height, side=new_side, R_matrix=R_current)
-            cuboid_mesh.vertices = new_mesh.vertices
-            cuboid_mesh.triangles = new_mesh.triangles
-            cuboid_mesh.vertex_colors = new_mesh.vertex_colors
-            cuboid_mesh.vertex_normals = new_mesh.vertex_normals
-            vis.update_geometry(cuboid_mesh)
+            new_mesh = create_cuboid_mesh(state["pos"], state["fwd"], height=new_height, side=CUBOID_SIDE, R_matrix=R_current)
+            
+            # Remove old mesh and add new one to avoid C++ VBO segmentation faults
+            vis.remove_geometry(cuboid_mesh, reset_bounding_box=False)
+            cuboid_mesh = new_mesh
+            vis.add_geometry(cuboid_mesh, reset_bounding_box=False)
+            
             return False
         return cb
 
     vis = o3d.visualization.VisualizerWithKeyCallback()
     vis.create_window(
         window_name=(
-            "Stage 2: Pilot Gripper  |  C: Confirm  X: Discard  B: Skip Cluster  T: Recenter Camera  +/-: Resize Width  "
+            "Stage 2: Pilot Gripper  |  C: Confirm  X: Discard  B: Skip Cluster  T: Recenter Camera  +/-: Resize Height  "
             "|  W/S Pitch  A/D Yaw  Q/E Roll  |  Arrows Strafe  R/F Thrust"
         ),
         width=1280, height=720,
@@ -451,13 +451,22 @@ def review_cuboid(
 
     opt = vis.get_render_option()
     if opt:
-        opt.point_size = 2.0
+        opt.point_size = 3.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
         opt.light_on = True
 
-    vis.register_key_callback(ord('C'), on_confirm)
-    vis.register_key_callback(ord('X'), on_discard)
-    vis.register_key_callback(ord('B'), on_skip)
+    running = [True]
+    def make_action_cb(act_val):
+        orig = {"confirm": on_confirm, "discard": on_discard, "skip": on_skip}[act_val]
+        def cb(vis):
+            orig(vis)
+            running[0] = False
+            return False
+        return cb
+
+    vis.register_key_callback(ord('C'), make_action_cb("confirm"))
+    vis.register_key_callback(ord('X'), make_action_cb("discard"))
+    vis.register_key_callback(ord('B'), make_action_cb("skip"))
     vis.register_key_callback(ord('T'), on_recenter_camera)
     vis.register_key_callback(ord('W'), get_rot_cb(0, -1))
     vis.register_key_callback(ord('S'), get_rot_cb(0,  1))
@@ -473,9 +482,16 @@ def review_cuboid(
     vis.register_key_callback(ord('F'), get_trans_cb(2, -1))
     vis.register_key_callback(43, get_resize_cb(0.01))
     vis.register_key_callback(61, get_resize_cb(0.01))
+    vis.register_key_callback(334, get_resize_cb(0.01))
     vis.register_key_callback(45, get_resize_cb(-0.01))
+    vis.register_key_callback(333, get_resize_cb(-0.01))
 
-    vis.run()
+    # Manual event loop so update_geometry() triggers an immediate repaint
+    while running[0]:
+        if not vis.poll_events():
+            break
+        if running[0]:
+            vis.update_renderer()
     vis.destroy_window()
 
     final_center = state["pos"].copy()
@@ -484,7 +500,7 @@ def review_cuboid(
     right /= np.linalg.norm(right)
     up = np.cross(fwd, right)
     final_R = np.column_stack((right, up, fwd))
-    return action[0], final_center, final_R, width_state[0]
+    return action[0], final_center, final_R, height_state[0]
 
 
 def review_cuboid_refinement(
@@ -493,11 +509,10 @@ def review_cuboid_refinement(
     position: np.ndarray,
     direction: np.ndarray,
     height: float,
-    start_side: float = CUBOID_SIDE
 ) -> tuple[str, np.ndarray, np.ndarray, float]:
     """
     Stage 4: Pilot Gripper for Refinement.
-    Returns (action, center, R, final_side), where action is "add", "remove", or "discard".
+    Returns (action, center, R, final_height).
     """
     action = ["discard"]
     state = {
@@ -507,7 +522,7 @@ def review_cuboid_refinement(
         "right":    np.array([1.0, 0.0, 0.0]),
         "zoom":     0.05,
     }
-    width_state = [start_side]
+    height_state = [height]
 
     # Ensure orthogonal initial frame
     if abs(np.dot(state["fwd"], state["up"])) > 0.99:
@@ -529,17 +544,14 @@ def review_cuboid_refinement(
 
     def on_discard(vis):
         action[0] = "discard"
-        vis.close()
         return False
 
     def on_add(vis):
         action[0] = "add"
-        vis.close()
         return False
 
     def on_remove(vis):
         action[0] = "remove"
-        vis.close()
         return False
 
     def get_rot_cb(axis, sign):
@@ -567,30 +579,47 @@ def review_cuboid_refinement(
             return False
         return cb
         
-    def get_resize_cb(delta_side):
+    def get_resize_cb(delta_height):
         def cb(vis):
-            new_side = max(0.01, width_state[0] + delta_side)
-            width_state[0] = new_side
+            nonlocal cuboid_mesh
+            new_height = max(0.01, height_state[0] + delta_height)
+            height_state[0] = new_height
+            print(f"Resizing gripper thickness to {new_height:.3f} (delta: {delta_height})")
             R_current = np.column_stack((state["right"], state["up"], state["fwd"]))
-            new_mesh = create_cuboid_mesh(state["pos"], state["fwd"], height=height, side=new_side, R_matrix=R_current)
-            cuboid_mesh.vertices = new_mesh.vertices
-            cuboid_mesh.triangles = new_mesh.triangles
-            cuboid_mesh.vertex_colors = new_mesh.vertex_colors
-            cuboid_mesh.vertex_normals = new_mesh.vertex_normals
-            vis.update_geometry(cuboid_mesh)
+            new_mesh = create_cuboid_mesh(state["pos"], state["fwd"], height=new_height, side=CUBOID_SIDE, R_matrix=R_current)
+            
+            # Remove old mesh and add new one to avoid C++ VBO segmentation faults
+            vis.remove_geometry(cuboid_mesh, reset_bounding_box=False)
+            cuboid_mesh = new_mesh
+            vis.add_geometry(cuboid_mesh, reset_bounding_box=False)
+            
             return False
         return cb
 
     vis = o3d.visualization.VisualizerWithKeyCallback()
     vis.create_window(
         window_name=(
-            "Refine Gripper  |  A: Add  R: Remove  X: Discard  +/-: Resize Width  "
+            "Refine Gripper  |  C: Add Region  X: Remove Region  Z: Discard  +/-: Resize Height  "
             "|  W/S Pitch  A/D Yaw  Q/E Roll  |  Arrows Strafe  R/F Thrust"
         ),
         width=1280, height=720,
     )
     vis.add_geometry(pcd)
     vis.add_geometry(cuboid_mesh)
+
+    max_ext = pcd.get_axis_aligned_bounding_box().get_max_extent()
+    marker = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.006, resolution=30)
+    marker.paint_uniform_color([1.0, 0.6, 0.0])
+    marker.compute_vertex_normals()
+    marker.translate(position)
+    vis.add_geometry(marker)
+
+    seed_coord = position + direction
+    seed_marker = o3d.geometry.TriangleMesh.create_sphere(radius=max_ext * 0.006, resolution=30)
+    seed_marker.paint_uniform_color([0.0, 0.6, 1.0])
+    seed_marker.compute_vertex_normals()
+    seed_marker.translate(seed_coord)
+    vis.add_geometry(seed_marker)
 
     pcd_ext = np.linalg.norm(pcd.get_axis_aligned_bounding_box().get_extent())
     cub_ext = np.linalg.norm(cuboid_mesh.get_axis_aligned_bounding_box().get_extent())
@@ -601,32 +630,46 @@ def review_cuboid_refinement(
 
     opt = vis.get_render_option()
     if opt:
-        opt.point_size = 2.0
+        opt.point_size = 3.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
         opt.light_on = True
 
-    vis.register_key_callback(ord('A'), on_add)
-    vis.register_key_callback(ord('R'), on_remove)
-    vis.register_key_callback(ord('X'), on_discard)
+    running = [True]
+    def make_action_cb(act_val):
+        orig = {"add": on_add, "remove": on_remove, "discard": on_discard}[act_val]
+        def cb(vis):
+            orig(vis)
+            running[0] = False
+            return False
+        return cb
+
+    vis.register_key_callback(ord('C'), make_action_cb("add"))
+    vis.register_key_callback(ord('X'), make_action_cb("remove"))
+    vis.register_key_callback(ord('Z'), make_action_cb("discard"))
     vis.register_key_callback(ord('W'), get_rot_cb(0, -1))
     vis.register_key_callback(ord('S'), get_rot_cb(0,  1))
-    vis.register_key_callback(ord('D'), get_rot_cb(1,  1))  # Map D to yaw right
-    # Note: 'A' is used for ADD. Let's remap Yaw Left to 'J' to avoid collision.
-    vis.register_key_callback(ord('J'), get_rot_cb(1, -1)) 
+    vis.register_key_callback(ord('D'), get_rot_cb(1,  1))
+    vis.register_key_callback(ord('A'), get_rot_cb(1, -1))  # Yaw Left restored!
     vis.register_key_callback(ord('Q'), get_rot_cb(2,  1))
     vis.register_key_callback(ord('E'), get_rot_cb(2, -1))
     vis.register_key_callback(265, get_trans_cb(1,  1))
     vis.register_key_callback(264, get_trans_cb(1, -1))
     vis.register_key_callback(263, get_trans_cb(0,  1))
     vis.register_key_callback(262, get_trans_cb(0, -1))
+    vis.register_key_callback(ord('R'), get_trans_cb(2,  1))
     vis.register_key_callback(ord('F'), get_trans_cb(2, -1))
-    # 'R' is Remove. Remap Thrust Fwd to 'G'.
-    vis.register_key_callback(ord('G'), get_trans_cb(2,  1))
     vis.register_key_callback(43, get_resize_cb(0.01))
     vis.register_key_callback(61, get_resize_cb(0.01))
+    vis.register_key_callback(334, get_resize_cb(0.01))
     vis.register_key_callback(45, get_resize_cb(-0.01))
+    vis.register_key_callback(333, get_resize_cb(-0.01))
 
-    vis.run()
+    # Manual event loop so update_geometry() triggers an immediate repaint
+    while running[0]:
+        if not vis.poll_events():
+            break
+        if running[0]:
+            vis.update_renderer()
     vis.destroy_window()
 
     final_center = state["pos"].copy()
@@ -636,13 +679,13 @@ def review_cuboid_refinement(
     up = np.cross(fwd, right)
     final_R = np.column_stack((right, up, fwd))
     
-    return action[0], final_center, final_R, width_state[0]
+    return action[0], final_center, final_R, height_state[0]
 
 
-def review_cluster_and_refine(pcd: o3d.geometry.PointCloud, cluster_idxs: np.ndarray) -> list:
+def review_final_cluster(pcd: o3d.geometry.PointCloud, cluster_idxs: np.ndarray) -> str:
     """
-    Stage 3: Interactive refinement.
-    Shows current cluster in orange. User can pick 2 points, or 0 points.
+    Stage 5: Final Review.
+    Shows current cluster in orange. User can use keys to accept, discard, or undo.
     """
     import copy
     display = copy.deepcopy(pcd)
@@ -650,7 +693,49 @@ def review_cluster_and_refine(pcd: o3d.geometry.PointCloud, cluster_idxs: np.nda
     if len(cluster_idxs) > 0:
         colors[cluster_idxs] = COLOR_ACTIVE
     display.colors = o3d.utility.Vector3dVector(colors)
-    return pick_points(display, window_name="Stage 3: Refine Cluster  |  Shift+Click 2 pts to refine, or 0 pts to Finish (Q)")
+    
+    action = ["none"]
+    def on_accept(vis):
+        action[0] = "accept"
+        vis.close()
+        return False
+    def on_discard(vis):
+        action[0] = "discard"
+        vis.close()
+        return False
+    def on_undo(vis):
+        action[0] = "undo"
+        vis.close()
+        return False
+        
+    vis = o3d.visualization.VisualizerWithKeyCallback()
+    vis.create_window(
+        window_name="Final Review  |  C: Accept & Save  X: Discard Branch  U: Undo Last Refinement",
+        width=1280, height=720,
+    )
+    vis.add_geometry(display)
+    
+    opt = vis.get_render_option()
+    if opt:
+        opt.point_size = 3.0
+        opt.background_color = np.array([0.05, 0.05, 0.05])
+        opt.light_on = True
+
+    vc = vis.get_view_control()
+    if vc is not None:
+        center = display.get_center()
+        vc.set_lookat(center)
+        vc.set_front([0, 0, 1])
+        vc.set_up([0, 1, 0])
+        vc.set_zoom(0.8)
+        
+    vis.register_key_callback(ord('C'), on_accept)
+    vis.register_key_callback(ord('X'), on_discard)
+    vis.register_key_callback(ord('U'), on_undo)
+    
+    vis.run()
+    vis.destroy_window()
+    return action[0]
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +752,7 @@ def pick_points(pcd: o3d.geometry.PointCloud, window_name: str = "Pick Points") 
     _vis_global.add_geometry(pcd)
     opt = _vis_global.get_render_option()
     if opt:
-        opt.point_size = 2.0
+        opt.point_size = 3.0
         opt.background_color = np.array([0.05, 0.05, 0.05])
         opt.light_on = True
         
@@ -851,16 +936,22 @@ class BranchAnnotationWindow(QMainWindow):
             "Welcome to Annotator!\n\n"
             "Stage 1: Point Picking\n"
             "1. Select a folder containing PLY files.\n"
-            "2. Select a PLY file from the list and click 'Annotate Selected File'.\n"
-            "3. Use Shift + Left Click to pick exactly two points on the SAME branch:\n"
+            "2. Select a PLY file and click 'Annotate Selected File'.\n"
+            "3. Shift + Left Click to pick exactly 2 points on the SAME branch:\n"
             "   • First point: The exact pruning location.\n"
-            "   • Second point: A hint point on the same target branch (seeds the cluster).\n"
-            "4. Press Q or Escape \u2014 a cut-plane cuboid spawns at the pruning point.\n\n"
+            "   • Second point: Any point on the same branch (cluster seed).\n"
+            "4. Press Q — a cut-plane cuboid spawns at the pruning point.\n\n"
             "Stage 2: Pilot Cuboid (First-Person View)\n"
-            "Pilot the cuboid to the cut plane: W/S (Pitch) | A/D (Yaw) | Q/E (Roll) | Arrows (Strafe) | R/F (Thrust)\n"
-            "• C = Confirm & cluster | X = Discard | B = Skip Cluster | T = Recenter Camera\n\n"
-            "Stage 3: Review Cluster\n"
-            "• C = Accept cluster & save | X = Reject cluster & reposition cuboid"
+            "W/S (Pitch) | A/D (Yaw) | Q/E (Roll) | Arrows (Strafe) | R/F (Thrust) | +/- (Resize Height)\n"
+            "• C = Confirm & cluster  |  X = Discard  |  B = Skip Cluster  |  T = Recenter Camera\n\n"
+            "Stage 3: Refine Cluster\n"
+            "The cluster is shown in orange. Pick 2 points to refine, or 0 points (Q) to Review/Undo/Discard.\n"
+            "• After picking 2 points, the Stage 4 Refinement Gripper opens.\n\n"
+            "Stage 4: Refinement Gripper\n"
+            "W/S (Pitch) | A/D (Yaw) | Q/E (Roll) | Arrows (Strafe) | R/F (Thrust) | +/- (Resize Height)\n"
+            "• C = Add region to cluster  |  X = Remove region from cluster  |  Z = Discard refinement\n\n"
+            "Stage 5: Final Review (Appears after you pick 0 points in Stage 3)\n"
+            "• C = Accept & Save  |  X = Discard Branch  |  U = Undo Last Refinement"
         )
         instructions.setWordWrap(True)
         instructions.setStyleSheet("color: #aaa; font-size: 10pt; background: transparent;")
@@ -1355,18 +1446,14 @@ class BranchAnnotationWindow(QMainWindow):
                 continue
 
             # ------ Stage 2 & 3 Loop -------------------------------------
-            final_side = CUBOID_SIDE
+            final_height = self.cuboid_height
             while True:
                 # Always refresh clustering parameters from the UI spinners at the
                 # start of each cuboid placement attempt (fixes stale params on skip path).
                 algo = self._clustering_algos[self._combo_algo.currentIndex()]
                 algo_kwargs = algo.get_kwargs(getattr(self, 'avg_dist', DBSCAN_EPS / 4.0))
 
-                # Maintain side width across a single branch session
-                if 'final_side' not in locals():
-                    final_side = CUBOID_SIDE
-
-                cuboid_mesh = create_cuboid_mesh(np.array(pruning_coord), direction, height=self.cuboid_height, side=final_side)
+                cuboid_mesh = create_cuboid_mesh(np.array(pruning_coord), direction, height=final_height, side=CUBOID_SIDE)
 
                 self._lbl_status.setText(
                     f"[Round {round_num_display}]  Stage 2: Place cuboid. "
@@ -1374,9 +1461,14 @@ class BranchAnnotationWindow(QMainWindow):
                 )
                 QApplication.processEvents()
 
-                action, cub_center, cub_R, final_side = review_cuboid(
-                    display_pcd, cuboid_mesh, np.array(pruning_coord), direction, height=self.cuboid_height, start_side=final_side
-                )
+                try:
+                    action, cub_center, cub_R, final_height = review_cuboid(
+                        display_pcd, cuboid_mesh, np.array(pruning_coord), direction, height=final_height
+                    )
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise e
 
                 if action == "discard":
                     self._lbl_status.setText(
@@ -1417,7 +1509,7 @@ class BranchAnnotationWindow(QMainWindow):
                 )
                 QApplication.processEvents()
 
-                inside_mask = points_inside_cuboid(all_points, cub_center, cub_R, side=final_side, height=self.cuboid_height)
+                inside_mask = points_inside_cuboid(all_points, cub_center, cub_R, side=CUBOID_SIDE, height=final_height)
 
                 points_vec = all_points - cub_center
                 points_sign = np.sign(np.dot(points_vec, normal_vec))
@@ -1458,46 +1550,54 @@ class BranchAnnotationWindow(QMainWindow):
                 initial_T_matrix = self._build_transformation_matrix(cub_R, cub_center, seed_sign)
                 initial_cub_center = cub_center
                 
+                # The points inside the cuboid act as a block but are part of the cluster
+                inside_idxs = np.where(inside_mask)[0]
+                cluster_idxs = np.union1d(cluster_idxs, inside_idxs)
+                
                 # History stack for undo functionality
                 cluster_history = []
 
                 # ------ Stage 3: Interactive Refinement Loop -----------------
                 while True:
                     self._lbl_status.setText(
-                        f"[Round {round_num_display}]  Stage 3: Refine cluster. Pick 2 points to refine, or 0 points to finish."
+                        f"[Round {round_num_display}]  Stage 3: Refine cluster. Pick 2 points to refine, or 0 points (Q) to review & save."
                     )
                     QApplication.processEvents()
 
-                    refine_picked = review_cluster_and_refine(display_pcd, cluster_idxs)
+                    import copy
+                    display_copy = copy.deepcopy(display_pcd)
+                    colors = np.asarray(display_copy.colors)
+                    if len(cluster_idxs) > 0:
+                        colors[cluster_idxs] = COLOR_ACTIVE
+                    display_copy.colors = o3d.utility.Vector3dVector(colors)
+
+                    refine_picked = pick_points(display_copy, window_name="Stage 3: Refine Cluster  |  Shift+Click 2 pts to refine, or 0 pts (Q) to Save / Undo / Discard")
                     n_refine = len(refine_picked)
 
                     if n_refine == 0:
-                        # Prompt to Save, Discard, or Undo
-                        msg = QMessageBox(self)
-                        msg.setWindowTitle("Finish Annotation")
-                        msg.setText("Do you want to save this branch annotation?")
+                        # Stage 5: Final Review
+                        self._lbl_status.setText(
+                            f"[Round {round_num_display}]  Stage 5: Final Review. C=Save, X=Discard, U=Undo."
+                        )
+                        QApplication.processEvents()
                         
-                        btn_save = msg.addButton("Save", QMessageBox.AcceptRole)
-                        btn_discard = msg.addButton("Discard All", QMessageBox.DestructiveRole)
-                        btn_undo = msg.addButton("Undo Last Refinement", QMessageBox.ActionRole)
-                        btn_cancel = msg.addButton("Cancel (Back)", QMessageBox.RejectRole)
+                        final_action = review_final_cluster(display_pcd, cluster_idxs)
                         
-                        if len(cluster_history) == 0:
-                            btn_undo.setEnabled(False)
-                            
-                        msg.exec_()
-                        
-                        if msg.clickedButton() == btn_save:
+                        if final_action == "accept":
                             self._commit_annotation(initial_T_matrix, initial_cub_center, cluster_idxs)
                             break
-                        elif msg.clickedButton() == btn_discard:
+                        elif final_action == "discard":
                             self._lbl_status.setText(f"[Round {round_num_display}]  Annotation discarded.")
                             break
-                        elif msg.clickedButton() == btn_undo:
-                            cluster_idxs = cluster_history.pop()
-                            self._lbl_status.setText(f"[Round {round_num_display}]  Undid last refinement.")
+                        elif final_action == "undo":
+                            if len(cluster_history) > 0:
+                                cluster_idxs = cluster_history.pop()
+                                self._lbl_status.setText(f"[Round {round_num_display}]  Undid last refinement.")
+                            else:
+                                QMessageBox.information(self, "Cannot Undo", "Nothing to undo. You are at the base cluster.")
                             continue
                         else:
+                            # User pressed Esc or closed the window without an action
                             continue
 
                     elif n_refine == 2:
@@ -1511,10 +1611,9 @@ class BranchAnnotationWindow(QMainWindow):
                         if np.linalg.norm(ref_dir) < 1e-6:
                             continue
 
-                        ref_cuboid_mesh = create_cuboid_mesh(np.array(ref_pruning_coord), ref_dir, height=self.cuboid_height, side=final_side)
-                        
-                        ref_action, ref_center, ref_R, final_side = review_cuboid_refinement(
-                            display_pcd, ref_cuboid_mesh, np.array(ref_pruning_coord), ref_dir, self.cuboid_height, start_side=final_side
+                        ref_cuboid_mesh = create_cuboid_mesh(np.array(ref_pruning_coord), ref_dir, height=self.cuboid_height, side=CUBOID_SIDE)
+                        ref_action, ref_center, ref_R, ref_final_height = review_cuboid_refinement(
+                            display_copy, ref_cuboid_mesh, np.array(ref_pruning_coord), ref_dir, height=self.cuboid_height
                         )
 
                         if ref_action == "discard":
@@ -1528,25 +1627,45 @@ class BranchAnnotationWindow(QMainWindow):
                         if abs(float(np.dot(ref_seed_vec, ref_normal))) < 1e-6:
                             continue
 
-                        ref_inside_mask = points_inside_cuboid(all_points, ref_center, ref_R, side=final_side, height=self.cuboid_height)
+                        ref_inside_mask = points_inside_cuboid(all_points, ref_center, ref_R, side=CUBOID_SIDE, height=ref_final_height)
                         ref_points_vec = all_points - ref_center
                         ref_points_sign = np.sign(np.dot(ref_points_vec, ref_normal))
                         ref_wrong_half = (ref_points_sign * ref_seed_sign <= 0)
+                        
+                        # SMART ISOLATION LOGIC
+                        in_current_cluster_mask = np.zeros(len(all_points), dtype=bool)
+                        if len(cluster_idxs) > 0:
+                            in_current_cluster_mask[cluster_idxs] = True
 
-                        ref_combined_mask = ref_inside_mask | ref_wrong_half | already_annotated_mask
+                        if ref_action == "add":
+                            # Exclude points that are ALREADY in the current cluster so it doesn't bleed through them
+                            ref_combined_mask = ref_inside_mask | ref_wrong_half | already_annotated_mask | in_current_cluster_mask
+                        elif ref_action == "remove":
+                            # Strictly CONFINE clustering to ONLY points inside the current cluster
+                            ref_combined_mask = ref_inside_mask | ref_wrong_half | already_annotated_mask | (~in_current_cluster_mask)
 
                         new_cluster_idxs = algo.cluster(
                             all_points, ref_seed_idx, exclude_mask=ref_combined_mask, **algo_kwargs
                         )
 
-                        if new_cluster_idxs is not None:
-                            cluster_history.append(cluster_idxs.copy())
-                            if ref_action == "add":
-                                cluster_idxs = np.union1d(cluster_idxs, new_cluster_idxs)
-                            elif ref_action == "remove":
-                                cluster_idxs = np.setdiff1d(cluster_idxs, new_cluster_idxs)
+                        if new_cluster_idxs is None:
+                            new_cluster_idxs = np.array([], dtype=np.int64)
+
+                        cluster_history.append(cluster_idxs.copy())
+                        
+                        # The points inside the refinement cuboid act as a manual brush / bridge
+                        ref_inside_idxs = np.where(ref_inside_mask)[0]
+                        new_cluster_idxs = np.union1d(new_cluster_idxs, ref_inside_idxs)
+                        
+                        if ref_action == "add":
+                            cluster_idxs = np.union1d(cluster_idxs, new_cluster_idxs)
+                        elif ref_action == "remove":
+                            cluster_idxs = np.setdiff1d(cluster_idxs, new_cluster_idxs)
                     else:
                         QMessageBox.warning(self, "Invalid Picks", "Please pick exactly 2 points, or 0 points.")
+                    
+                    continue
+
                 break # Exit the Stage 2/3 Loop completely
 
         self._btn_annotate.setEnabled(True)

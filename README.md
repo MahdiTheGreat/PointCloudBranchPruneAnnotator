@@ -97,16 +97,32 @@ uv run Annotator.py [path/to/dataset]
 | Strafe Up / Down | Up / Down Arrow |
 | Strafe Left / Right | Left / Right Arrow |
 | Thrust Forward / Backward | R / F |
+| Resize Gripper Thickness | + / - |
 | Confirm & Proceed to Clustering | C |
 | Discard & Retry | X |
 | Skip Clustering & Save | B |
 | Recenter Camera | T |
 
+*Note: The original pruning point (orange sphere) and seed point (blue sphere) remain visible while piloting the gripper.*
+*Note: Any points physically caught inside the cuboid volume act as a "solid wall" to block clustering bleed-through, and are automatically forced into the final cluster.*
+
 #### Stage 3: Cluster Review Viewer
 | Action | Control |
 |--------|---------|
 | Accept Cluster & Save | C |
-| Reject Cluster & Reposition | X |
+| Reject Cluster & Enter Refinement | X |
+
+#### Stage 4: Refinement Gripper Viewer
+If a cluster is rejected, you can pick two new points on the screen to spawn a refinement cuboid to add or remove specific chunks of the point cloud.
+| Action | Control |
+|--------|---------|
+| Resize Gripper Thickness | + / - |
+| Add Cuboid Region to Cluster | C |
+| Remove Cuboid Region from Cluster | X |
+| Discard Refinement | Z |
+| (Flight controls are identical to Stage 2) | W/A/S/D/Q/E/Arrows/R/F |
+
+*Note: The cuboid in Stage 4 acts as a manual 3D brush. Even if the algorithm fails to find a logical cluster, any points physically inside the cuboid will be forcefully added or removed!*
 
 ### Output Format
 
